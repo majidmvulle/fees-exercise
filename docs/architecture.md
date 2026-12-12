@@ -44,11 +44,20 @@ gRPC-Web through the `api` gateway.
               │ CloseBill signal  OR  timer at period_end + grace (first wins)
               ▼
            CLOSED   (items frozen, total fixed, invoice persisted to Postgres)
+
+charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the outcome:
+
+           PENDING
               │ charge activity (retried, idempotency key = bill ID)
        ┌──────┴───────┐
        ▼              ▼
-    CHARGED     CHARGE_FAILED
+   SUCCEEDED        FAILED      (charge_completed_at records when, for either outcome)
 ```
+
+- **Lifecycle and payment are separate fields.** `status` is only OPEN or CLOSED, so "closed bills" in the brief means
+  `status = CLOSED` and includes every charged bill. `charge_status` reports the payment independently. One combined
+  enum would have hidden charged bills from a CLOSED filter, duplicated status in a `charged_at` field, and left failed
+  charges without a timestamp.
 
 - **AddLineItem is a Temporal Update: synchronous request/response.** The API blocks while the workflow's validator and
   handler run, then returns the created line item or a rejection:
@@ -59,7 +68,7 @@ gRPC-Web through the `api` gateway.
     success. The client retries with the same idempotency key.
 - **Closing is a Temporal Signal: asynchronous.** The brief asks for signals ("signalling that the end of the month has
   been reached"). The API returns as soon as the signal is delivered (HTTP 200 over REST) and the invoice is read with GetBill. Charging is asynchronous anyway, so
-  clients already read the bill to see `CHARGED`.
+  clients already read the bill to see `charge_status`.
 - **Backstop timer.** A durable timer at `period_end + grace` closes the bill if no signal arrives, for example when the
   scheduler that should send it has failed. Close is idempotent: the first trigger wins and later ones are no-ops.
 - **Grace window is configurable.**
@@ -189,9 +198,8 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
   - `InsertBill`
   - `InsertBillLineItem` (idempotent)
   - `UpdateBillTotal` (version-guarded)
-  - `FinaliseBill` (status, total, `closed_at`, drops orphan items)
-  - `MarkBillCharged`
-  - `MarkBillChargeFailed`
+  - `FinaliseBill` (status, total, `closed_at`, `charge_status = PENDING`, drops orphan items)
+  - `RecordBillCharge` (`charge_status` SUCCEEDED or FAILED, `charge_completed_at`)
   - `GetBill`
   - `GetOpenBillForCustomer`
   - `ListBills` (filters + keyset pagination)
@@ -202,7 +210,7 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 | RPC | REST | Semantics |
 | --- | --- | --- |
 | `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. 409 (`ALREADY_EXISTS`) if a bill exists for the period. |
-| `GetBill` | `GET /v1/bills/{bill_id}` | Status, total, line item count, timestamps. |
+| `GetBill` | `GET /v1/bills/{bill_id}` | Status, charge status, total, line item count, timestamps. |
 | `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current` | The customer's open bill, so fee producers needn't track bill IDs. 404 if none. |
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency, period range. Keyset pagination. |
 | `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update. 400 if closed (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`). |
