@@ -136,6 +136,29 @@ func TestStore_FinaliseBillClosesItAndDropsOrphans(t *testing.T) {
 	assertStoredLineItems(ctx, t, store, bill.GetId(), kept)
 }
 
+func TestStore_RecordLineItemLeavesAClosedBillAlone(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd)
+	mustInsert(ctx, t, store, bill)
+
+	kept := lineItem(t, bill, "fee-1", 1500)
+	mustRecord(ctx, t, store, kept, 1500, 1)
+
+	closed := closeBill(t, bill, 1500, 1)
+	mustFinalise(ctx, t, store, closed, kept.GetId())
+
+	// An attempt Temporal had already given up on commits after the close.
+	late := lineItem(t, bill, "fee-2", 250)
+	if err := store.RecordLineItem(ctx, late, usdAmount(t, 1750), 2); !errors.Is(err, repository.ErrBillClosed) {
+		t.Errorf("RecordLineItem on a closed bill: error = %v, want ErrBillClosed", err)
+	}
+
+	assertStoredBill(ctx, t, store, closed)
+	assertStoredLineItems(ctx, t, store, bill.GetId(), kept)
+}
+
 func TestStore_FinaliseBillWithNoLineItemsDropsEveryOrphan(t *testing.T) {
 	t.Parallel()
 
@@ -183,6 +206,10 @@ func TestStore_WritesToAMissingBillFail(t *testing.T) {
 
 	if err := store.RecordBillCharge(ctx, closed); err == nil {
 		t.Error("RecordBillCharge of a missing bill succeeded")
+	}
+
+	if err := store.RecordLineItem(ctx, lineItem(t, closed, "fee-1", 100), usdAmount(t, 100), 1); err == nil {
+		t.Error("RecordLineItem of a missing bill succeeded")
 	}
 }
 

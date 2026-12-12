@@ -13,6 +13,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrInvalidPageToken is returned for a page token that is malformed or was issued for different filters.
 	ErrInvalidPageToken = errors.New("invalid page token")
+	// ErrBillClosed is returned when a line item is written to a bill that is already closed.
+	ErrBillClosed = errors.New("bill is closed")
 )
 
 var db = postgres.NewDatabase("fees", postgres.DatabaseConfig{Migrations: "migrations"})
