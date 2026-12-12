@@ -192,7 +192,7 @@ func (CloseReason) EnumDescriptor() ([]byte, []int) {
 // Bill accrues one customer's fees for one billing period, in one currency.
 type Bill struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// id is a UUIDv5 derived from customer_id and period_start_at.
+	// id is a UUIDv5 derived from customer_id, currency_code and period_start_at.
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// customer_id identifies the billed customer in the calling system.
 	CustomerId string `protobuf:"bytes,2,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`

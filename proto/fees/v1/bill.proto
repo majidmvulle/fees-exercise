@@ -43,7 +43,7 @@ enum CloseReason {
 
 // Bill accrues one customer's fees for one billing period, in one currency.
 message Bill {
-  // id is a UUIDv5 derived from customer_id and period_start_at.
+  // id is a UUIDv5 derived from customer_id, currency_code and period_start_at.
   string id = 1;
   // customer_id identifies the billed customer in the calling system.
   string customer_id = 2;
