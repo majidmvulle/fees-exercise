@@ -166,9 +166,11 @@ CreateBill uses Temporal's Update-with-Start. It starts the workflow and waits o
 1. The Update validator rejects a closed bill, a currency mismatch or bad precision. Nothing is written.
 2. The handler takes a workflow mutex, so line items for one bill are recorded strictly one at a time.
 3. It runs `RecordLineItem`, which in one Postgres transaction:
-   - inserts the item with `ON CONFLICT (bill_id, idempotency_key) DO NOTHING`;
-   - sets the bill's total and line item count, guarded by `WHERE line_item_count < $new_count`. The count rises with
-     every accepted item, so it doubles as the version: no separate `version` column.
+   - upserts the item on `(bill_id, idempotency_key)`, replacing any row already stored under that key with the
+     workflow's version (see orphan rows below);
+   - sets the bill's total and line item count, guarded by `WHERE line_item_count <= $new_count`. The count rises with
+     every accepted item, so it doubles as the version: no separate `version` column. Equal counts are allowed so the
+     workflow's write replaces an orphan's.
 4. Only after the activity succeeds does the handler add the item to the workflow state and reply.
 
 Why save first, then update the workflow:
@@ -181,7 +183,7 @@ Why save first, then update the workflow:
   in-memory add.
 
 The activity retries briefly. If Postgres stays unreachable, the Update fails with `UNAVAILABLE` (503) and the workflow
-state is unchanged. The client retries with the same idempotency key, and the duplicate insert is a no-op.
+state is unchanged. The client retries with the same idempotency key, and the upsert rewrites the same row.
 
 ### Trade-offs (documented in the README)
 
@@ -192,7 +194,9 @@ state is unchanged. The client retries with the same idempotency key, and the du
 - **Orphan rows:** a row can be committed while the activity's reply is lost and the Update then fails. If the client
   never retries, Postgres holds an item the workflow doesn't. At close, `FinaliseBill` writes the workflow's
   authoritative item set and deletes rows outside it, so the invoice always equals the workflow. Before close, such a
-  row can appear in reads; the README names this as a known edge.
+  row can appear in reads, and the stored total can include it; the README names this as a known edge.
+  - If the client does retry, the workflow gives the item a new ID. The upsert must replace the orphan with that
+    version: if it kept the old row, `FinaliseBill` would delete the real item as an orphan.
 
 ### Read path
 
@@ -204,12 +208,29 @@ already there, so there is no projection lag. The workflow Query stays available
 Queries use Encore's own Postgres API (`db.Query`, `db.QueryRow`, `Scan`, `db.Begin`) with `$n` parameters:
 
 - traced by Encore;
-- uses Encore's read and write handles (`db.Read()` / `db.Write()`);
+- uses Encore's write and primary-read handles (`db.Write()` / `db.ReadPrimary()`). Reads use the primary because a
+  replica could lag behind a write the client has already been told about;
 - idiomatic for Encore reviewers.
 
 sqlc was considered and rejected. Encore v2's handle returns its own row types, so sqlc would need a separate `pgxpool`
 from `db.ConnectionString()`, which bypasses Encore's handles and tracing. Repository tests run against `encoretest`'s
-per-test database, which catches SQL errors that sqlc would have caught at compile time.
+per-test database, which catches SQL errors that sqlc would have caught at compile time. They need `encore test`, which
+provisions that database in Docker, so `make test` and CI run the whole suite through it.
+
+### Schema conventions
+
+- Enum columns are `VARCHAR` holding the value's `key` option from `fees/v1/enum_options.proto` (`open`,
+  `period_ended`), read and written through protoreflect. The zero value has no key and is stored as `NULL`.
+  - Keys survive renaming an enum value, and read well in SQL. Numbers would be opaque, and full names repeat the
+    enum's prefix.
+  - A test checks every non-zero value has a key, unique within its enum.
+- Money is `BIGINT` minor units plus `currency_code`; timestamps are `TIMESTAMPTZ`; the grace period is `BIGINT`
+  nanoseconds, exact for a Go `time.Duration`.
+- Page tokens are base64url-encoded `fees.storage.v1.PageToken` messages: the last row's sort key and a digest of the
+  listing's filters. A token presented with other filters is `INVALID_ARGUMENT`. They are not signed: they hold
+  nothing a caller can't already read.
+- Overlapping periods for one customer are allowed. `GetCurrentBill` returns the open bill containing now with the
+  latest period start.
 
 ### Tables and queries
 
@@ -306,12 +327,12 @@ internal/
   service/                         # talks to the Temporal client and repository
   money/                           # exact arithmetic on google.type.Money, currency table
   workflow/                        # bill workflow, activities
-  repository/                      # Postgres queries
+  repository/                      # the fees database, its queries and migrations/
 proto/fees/v1/                     # the public contract
 proto/fees/workflow/v1/            # workflow-only messages: limits, carried state, activity inputs; no service
+proto/fees/storage/v1/             # storage-only messages: the page token; no service
 gen/go/                            # generated protobuf + connect code
 third_party/proto/                 # googleapis + protovalidate files, exported by `make proto-deps`
-migrations/
 docs/
 ```
 
@@ -322,7 +343,7 @@ Code conventions:
   - Workflow-only data lives in `fees.workflow.v1`, which defines no service and is never exposed by the gateway.
   - Temporal's default data converter stores proto messages as ProtoJSON, so workflow history stays readable (enum
     names, not numbers). Proto's field numbering is what lets that history survive later contract changes.
-  - Postgres stores enum values by name.
+  - Postgres stores each enum value's `key` option (see section 7).
   - The one helper layer is `internal/money`, because `google.type.Money` has no arithmetic.
 - Tests are `package x_test` and exercise the exported API only.
 - Interfaces are declared, unexported, in the package that consumes them (`billStore`, `paymentProvider` in
@@ -346,7 +367,7 @@ Code conventions:
   - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, close idempotency, late Update
     rejection, continue-as-new, finalise-before-charge ordering, no state change when `RecordLineItem` fails.
   - Handler and service tests with GoMock.
-  - Repository tests with `encoretest`.
+  - Repository tests with `encoretest`, run through `encore test`.
   - An end-to-end test against the dev server.
 - **Makefile** targets: `proto`, `proto-lint`, `lint`, `test`, `mocks`, `run`, `temporal`.
 - **GitHub Actions**: proto lint and breaking, golangci-lint, tests, generated-code check.
