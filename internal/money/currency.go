@@ -1,6 +1,6 @@
-// Package models holds the fees domain: money, bills and line items. It does not depend on protobuf or any
-// transport, so the rules here hold whichever way a request arrives.
-package models
+// Package money does exact arithmetic on google.type.Money for the currencies the service bills in. Amounts are
+// computed in whole minor units of their currency (cents, tetri, baisa), never in floating point.
+package money
 
 import (
 	"errors"

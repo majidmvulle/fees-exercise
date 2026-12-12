@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+// Package fees.workflow.v1 holds the messages the bill workflow keeps in Temporal history that the public API does
+// not: per-bill limits, state carried across continue-as-new, and activity inputs. It defines no service, and the
+// gateway exposes none of it.
+package fees.workflow.v1;
+
+import "fees/v1/bill.proto";
+import "google/protobuf/duration.proto";
+import "google/type/money.proto";
+
+// Limits bound one bill. They are fixed into the workflow's input when the bill is created, so a configuration change
+// never alters a bill already in flight.
+message Limits {
+  // max_line_items caps the line items on the bill, keeping its state within Temporal's payload limits.
+  int32 max_line_items = 1;
+  // charge_retry_window is how long a failing charge is retried before the bill's charge is marked failed.
+  google.protobuf.Duration charge_retry_window = 2;
+}
+
+// BillWorkflowInput starts the bill workflow. A new bill sets bill and limits; continue-as-new also carries the line
+// items and whether the bill has been stored.
+message BillWorkflowInput {
+  // bill is the bill as the workflow holds it.
+  fees.v1.Bill bill = 1;
+  // limits bound the bill.
+  Limits limits = 2;
+  // line_items are the bill's accepted line items, in the order they were added.
+  repeated fees.v1.LineItem line_items = 3;
+  // recorded is true once the bill has been stored.
+  bool recorded = 4;
+}
+
+// InitialiseResult is the bill after the Initialise Update.
+message InitialiseResult {
+  // bill is the bill as stored.
+  fees.v1.Bill bill = 1;
+  // created is false when an earlier Initialise had already stored the bill, which tells CreateBill it found an
+  // existing bill.
+  bool created = 2;
+}
+
+// RecordLineItemInput is a new line item and the bill totals that include it, stored together.
+message RecordLineItemInput {
+  // line_item is the accepted line item.
+  fees.v1.LineItem line_item = 1;
+  // total is the bill's total including the line item.
+  google.type.Money total = 2;
+  // line_item_count is the bill's line item count including the line item; storage keeps the total from the highest
+  // count it has seen.
+  int64 line_item_count = 3;
+}
+
+// FinaliseBillInput is a closed bill and the IDs of every line item it holds.
+message FinaliseBillInput {
+  // bill is the closed bill.
+  fees.v1.Bill bill = 1;
+  // line_item_ids are the IDs of the bill's line items; stored line items outside this set are deleted.
+  repeated string line_item_ids = 2;
+}
