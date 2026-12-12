@@ -53,7 +53,10 @@ jobs:
       # The repository tests run under `encore test`, which provisions a Postgres database for each test in Docker.
       - name: Install the Encore CLI
         run: |
+          # Homebrew is installed on GitHub's Ubuntu runners but not on PATH.
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           brew install encoredev/tap/encore
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
           cli="$(encore version)"
           sdk="$(go list -m -f '{{.Version}}' sdk.encore.dev/v2)"
           if [ "$cli" != "$sdk" ]; then
