@@ -212,6 +212,38 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 Response messages carry no `bool success` fields: a Connect error code reports failure, and a successful call is the
 success.
 
+### Validation and third-party protos (Decided)
+
+Validation happens in three layers:
+
+1. **Request shape: protovalidate**, before any handler runs. Rules live in `bill_service.proto` as annotations: UUID
+   bill IDs, the supported currencies, positive amounts, field lengths, `period_end_at > period_start_at`, page size.
+   `connectrpc.com/validate` enforces them identically for gRPC, Connect and REST, and clients see them in the contract.
+2. **Business rules: Go**, in the service layer and the workflow. These depend on the bill's state, which annotations
+   can't see: the currency matches the bill, no sub-minor precision, overflow-checked sums, the bill is still open,
+   idempotency keys.
+3. **Storage: database constraints**, such as unique keys, as the last guard.
+
+Tag-based Go validators (govalidator, go-playground/validator) were rejected: protoc-gen-go owns the generated
+structs, so tags could only be injected by post-processing the generated code or by copying every request into a
+hand-written struct. Either way the rules would leave the contract.
+
+**Why `third_party/proto` is committed.** Encore compiles the protos with its own compiler, not buf, and cannot
+resolve buf registry dependencies. Every file the contract imports must therefore exist on disk under an import root
+Encore reads; `encore.app.json` declares `third_party/proto` as that root. It holds exactly the files the contract
+imports:
+
+| File | Needed for |
+| --- | --- |
+| `google/api/annotations.proto`, `google/api/http.proto` | REST bindings Vanguard serves |
+| `google/type/money.proto` | `google.type.Money` amounts |
+| `buf/validate/validate.proto` | protovalidate rules |
+
+`google/protobuf/*` (timestamp, duration) ships with Encore and needs no copy. The files are never edited by hand:
+`make proto-deps` re-exports them from the versions pinned in `buf.lock`, and the generated-code check in CI fails if
+the committed copies drift from those versions. buf itself still resolves the same dependencies from the registry
+when generating Go code, so both compilers see identical definitions.
+
 ## 9. Deliberately out of scope
 
 Omitted to keep the exercise focused. Each would be required before production.
