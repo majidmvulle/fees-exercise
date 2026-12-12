@@ -29,6 +29,7 @@ type billRun struct {
 	recorded    bool
 	closeReason feesv1.CloseReason
 	storage     workflow.Mutex
+	closeSignal workflow.ReceiveChannel
 }
 
 // BillWorkflow owns one bill from creation until it is closed and charged.
@@ -56,6 +57,10 @@ func BillWorkflow(ctx workflow.Context, input *workflowv1.BillWorkflowInput) (*f
 		return nil, fmt.Errorf("waiting for accepted line items: %w", err)
 	}
 
+	// A Close signal can arrive in the same moment as the continue-as-new suggestion, before the goroutine reading
+	// signals has run. Continuing as new would drop it, though its sender was told it was delivered.
+	run.drainCloseSignals()
+
 	if !run.closing() {
 		return nil, workflow.NewContinueAsNewError(ctx, BillWorkflow, run.continuationInput())
 	}
@@ -72,6 +77,8 @@ func newBillRun(ctx workflow.Context, input *workflowv1.BillWorkflowInput) *bill
 		byKey:     make(map[string]int, len(input.GetLineItems())),
 		recorded:  input.GetRecorded(),
 		storage:   workflow.NewMutex(ctx),
+		// Read by watchCloseTriggers, and drained before continuing as new.
+		closeSignal: workflow.GetSignalChannel(ctx, SignalClose),
 	}
 
 	for i, item := range run.lineItems {
@@ -104,10 +111,8 @@ func (r *billRun) registerHandlers(ctx workflow.Context) error {
 
 // watchCloseTriggers requests a close on the first Close signal or when the bill's close time arrives.
 func (r *billRun) watchCloseTriggers(ctx workflow.Context) {
-	signals := workflow.GetSignalChannel(ctx, SignalClose)
-
 	workflow.Go(ctx, func(ctx workflow.Context) {
-		for signals.Receive(ctx, nil) {
+		for r.closeSignal.Receive(ctx, nil) {
 			r.requestClose(feesv1.CloseReason_CLOSE_REASON_REQUESTED)
 		}
 	})
@@ -126,6 +131,13 @@ func (r *billRun) watchCloseTriggers(ctx workflow.Context) {
 			r.requestClose(feesv1.CloseReason_CLOSE_REASON_PERIOD_ENDED)
 		}
 	})
+}
+
+// drainCloseSignals takes any Close signal not yet read and requests the close.
+func (r *billRun) drainCloseSignals() {
+	for r.closeSignal.ReceiveAsync(nil) {
+		r.requestClose(feesv1.CloseReason_CLOSE_REASON_REQUESTED)
+	}
 }
 
 // requestClose records why the bill closes. The first trigger wins; later ones change nothing.
