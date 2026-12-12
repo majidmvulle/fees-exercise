@@ -1,8 +1,7 @@
 name: Go code checks (lint, tests, vulnerabilities)
 on:
+  # Every pull request, including ones stacked on another feature branch.
   pull_request:
-    branches:
-      - main
   push:
     branches:
       - main
