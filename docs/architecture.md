@@ -224,6 +224,9 @@ provisions that database in Docker, so `make test` and CI run the whole suite th
   - Keys survive renaming an enum value, and read well in SQL. Numbers would be opaque, and full names repeat the
     enum's prefix.
   - A test checks every non-zero value has a key, unique within its enum.
+- Migrations are Encore's built-in runner (golang-migrate style), not a separate tool. Files are
+  `NNNNNN_<verb>_<object>.up.sql` with a matching `.down.sql`: sequential, zero-padded to six digits so they sort, one
+  table or change per file.
 - Money is `BIGINT` minor units plus `currency_code`; timestamps are `TIMESTAMPTZ`; the grace period is `BIGINT`
   nanoseconds, exact for a Go `time.Duration`.
 - Page tokens are base64url-encoded `fees.storage.v1.PageToken` messages: the last row's sort key and a digest of the
