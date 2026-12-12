@@ -25,8 +25,8 @@ Requirements from both briefs:
 | Language | Go 1.27 | Required. |
 | Platform | Encore **v2** (`sdk.encore.dev/v2`) | Current Encore release. Native gRPC spec, generated typed gRPC clients for internal callers, declared `workers` for the Temporal worker. The brief links v1 docs; the README explains the choice. |
 | Contract | Protobuf + buf + protovalidate | One contract for every transport; requests are validated at the edge. |
-| Transport | connect-go **v1** | One handler serves gRPC, gRPC-Web and Connect. Internal services use gRPC; v1 because Vanguard targets it. |
-| REST | Vanguard transcoding from `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. |
+| Transport | connect-go **v2** | One server answers gRPC, gRPC-Web and Connect. Internal services use gRPC. v2 because Vanguard, health, reflection and validation all moved to it. |
+| REST | Vanguard v0.6, driven by `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. Successful REST calls always return 200 (no per-route 201/202). |
 | Workflows | Temporal Go SDK, `temporal server start-dev` | Temporalite is archived; the CLI dev server replaces it. |
 | Database | Encore-managed Postgres | Mirror of bill state, written before each acknowledgement. See section 7. |
 
@@ -44,21 +44,31 @@ gRPC-Web through the `api` gateway.
               │ CloseBill signal  OR  timer at period_end + grace (first wins)
               ▼
            CLOSED   (items frozen, total fixed, invoice persisted to Postgres)
+
+charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the outcome:
+
+           PENDING
               │ charge activity (retried, idempotency key = bill ID)
        ┌──────┴───────┐
        ▼              ▼
-    CHARGED     CHARGE_FAILED
+   SUCCEEDED        FAILED      (charge_completed_at records when, for either outcome)
 ```
+
+- **Lifecycle and payment are separate fields.** `status` is only OPEN or CLOSED, so "closed bills" in the brief means
+  `status = CLOSED` and includes every charged bill. `charge_status` reports the payment independently. One combined
+  enum would have hidden charged bills from a CLOSED filter, duplicated status in a `charged_at` field, and left failed
+  charges without a timestamp.
 
 - **AddLineItem is a Temporal Update: synchronous request/response.** The API blocks while the workflow's validator and
   handler run, then returns the created line item or a rejection:
-  - closed bill: `FAILED_PRECONDITION` (HTTP 409);
+  - closed bill: `FAILED_PRECONDITION`, the correct gRPC code; over REST that is HTTP 400 under the standard
+    Connect/Google mapping, not 409;
   - currency mismatch or sub-minor precision: `INVALID_ARGUMENT` (HTTP 400);
   - no worker available, or Postgres unreachable, before the deadline: `UNAVAILABLE` (HTTP 503), never a false
     success. The client retries with the same idempotency key.
 - **Closing is a Temporal Signal: asynchronous.** The brief asks for signals ("signalling that the end of the month has
-  been reached"). The API returns 202 Accepted and the invoice is read with GetBill. Charging is asynchronous anyway, so
-  clients already read the bill to see `CHARGED`.
+  been reached"). The API returns as soon as the signal is delivered (HTTP 200 over REST) and the invoice is read with GetBill. Charging is asynchronous anyway, so
+  clients already read the bill to see `charge_status`.
 - **Backstop timer.** A durable timer at `period_end + grace` closes the bill if no signal arrives, for example when the
   scheduler that should send it has failed. Close is idempotent: the first trigger wins and later ones are no-ops.
 - **Grace window is configurable.**
@@ -188,9 +198,8 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
   - `InsertBill`
   - `InsertBillLineItem` (idempotent)
   - `UpdateBillTotal` (version-guarded)
-  - `FinaliseBill` (status, total, `closed_at`, drops orphan items)
-  - `MarkBillCharged`
-  - `MarkBillChargeFailed`
+  - `FinaliseBill` (status, total, `closed_at`, `charge_status = PENDING`, drops orphan items)
+  - `RecordBillCharge` (`charge_status` SUCCEEDED or FAILED, `charge_completed_at`)
   - `GetBill`
   - `GetOpenBillForCustomer`
   - `ListBills` (filters + keyset pagination)
@@ -200,16 +209,48 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 
 | RPC | REST | Semantics |
 | --- | --- | --- |
-| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. 201, or 409 if a bill exists for the period. |
-| `GetBill` | `GET /v1/bills/{bill_id}` | Status, total, line item count, timestamps. |
+| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. 409 (`ALREADY_EXISTS`) if a bill exists for the period. |
+| `GetBill` | `GET /v1/bills/{bill_id}` | Status, charge status, total, line item count, timestamps. |
 | `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current` | The customer's open bill, so fee producers needn't track bill IDs. 404 if none. |
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency, period range. Keyset pagination. |
-| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; 201, 409 if closed, 400 on currency or precision errors. |
+| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update. 400 if closed (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`). |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
-| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 Accepted. |
+| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; returns once delivered. |
 
 Response messages carry no `bool success` fields: a Connect error code reports failure, and a successful call is the
 success.
+
+### Validation and third-party protos (Decided)
+
+Validation happens in three layers:
+
+1. **Request shape: protovalidate**, before any handler runs. Rules live in `bill_service.proto` as annotations: UUID
+   bill IDs, the supported currencies, positive amounts, field lengths, `period_end_at > period_start_at`, page size.
+   `connectrpc.com/validate` enforces them identically for gRPC, Connect and REST, and clients see them in the contract.
+2. **Business rules: Go**, in the service layer and the workflow. These depend on the bill's state, which annotations
+   can't see: the currency matches the bill, no sub-minor precision, overflow-checked sums, the bill is still open,
+   idempotency keys.
+3. **Storage: database constraints**, such as unique keys, as the last guard.
+
+Tag-based Go validators (govalidator, go-playground/validator) were rejected: protoc-gen-go owns the generated
+structs, so tags could only be injected by post-processing the generated code or by copying every request into a
+hand-written struct. Either way the rules would leave the contract.
+
+**Why `third_party/proto` is committed.** Encore compiles the protos with its own compiler, not buf, and cannot
+resolve buf registry dependencies. Every file the contract imports must therefore exist on disk under an import root
+Encore reads; `encore.app.json` declares `third_party/proto` as that root. It holds exactly the files the contract
+imports:
+
+| File | Needed for |
+| --- | --- |
+| `google/api/annotations.proto`, `google/api/http.proto` | REST bindings Vanguard serves |
+| `google/type/money.proto` | `google.type.Money` amounts |
+| `buf/validate/validate.proto` | protovalidate rules |
+
+`google/protobuf/*` (timestamp, duration) ships with Encore and needs no copy. The files are never edited by hand:
+`make proto-deps` re-exports them from the versions pinned in `buf.lock`, and the generated-code check in CI fails if
+the committed copies drift from those versions. buf itself still resolves the same dependencies from the registry
+when generating Go code, so both compilers see identical definitions.
 
 ## 9. Deliberately out of scope
 
@@ -224,25 +265,32 @@ Omitted to keep the exercise focused. Each would be required before production.
 - **Audit trail.** Line items don't record which service or user added them.
 - **Real payment provider, FX, credits and refunds, tax.**
 
-## 10. Repository layout (Proposed)
+## 10. Repository layout
+
+The fees service is the only service, so it sits at the repository root and uses the standard Go layout. Encore allows
+a service at the app root with the gateway manifest beside it; `encore.service.json` points Encore at `cmd/server`.
 
 ```text
-encore.app.json
-gateway/encore.gateway.json        # "api" gateway
-proto/                             # buf.yaml, buf.gen.yaml, api/fees/v1/*.proto
+encore.app.json                    # app manifest; proto import root third_party/proto
+encore.service.json                # the fees service: grpc spec, REST under /v1, worker "temporal"
+encore.gateway.json                # the "api" gateway
+fees.config.toml                   # default close grace period, Temporal address, task queue
+buf.yaml, buf.gen.yaml             # buf module at proto/, generating into gen/go
+cmd/
+  server/main.go                   # API process: encore.Run
+  worker/main.go                   # Temporal worker (Encore worker)
+internal/
+  config/
+  server/                          # one connect server: connecthttp + Vanguard, validation, health, reflection
+  handler/                         # proto <-> models, no business logic
+  service/                         # talks to the Temporal client and repository
+  models/                          # Money, Bill, LineItem, status
+  workflow/                        # bill workflow, activities
+  repository/                      # Postgres queries
+proto/fees/v1/                     # the contract
 gen/go/                            # generated protobuf + connect code
-fees/
-  encore.service.json              # grpc spec + http /v1 prefix (Vanguard), worker "temporal"
-  fees.config.toml                 # default close grace period, Temporal address, task queue
-  main.go                          # connect + vanguard mux, encore.Run
-  cmd/worker/main.go               # Temporal worker (Encore worker)
-  internal/config/
-  internal/handler/                # proto <-> models, no business logic
-  internal/service/                # talks to Temporal client and repository
-  internal/models/                 # Money, Bill, LineItem, status
-  internal/workflow/               # bill workflow, activities
-  internal/repository/             # Postgres queries
-  migrations/
+third_party/proto/                 # googleapis + protovalidate files, exported by `make proto-deps`
+migrations/
 docs/
 ```
 
