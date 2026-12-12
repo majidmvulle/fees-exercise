@@ -1,3 +1,7 @@
 {
-  "$schema": "https://encore.dev/schemas/app.schema.json"
+  "$schema": "https://encore.dev/schemas/app.schema.json",
+  "api": {
+    // Import roots shared by every service's gRPC APIs: third-party protos exported by `make proto-deps`.
+    "protos": ["third_party/proto"]
+  }
 }

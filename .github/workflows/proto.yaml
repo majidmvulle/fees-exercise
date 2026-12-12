@@ -1,0 +1,54 @@
+name: Protobuf contract checks (lint, breaking changes, generated code)
+on:
+  # Every pull request, including ones stacked on another feature branch.
+  pull_request:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: proto-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint and breaking changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Lint and check formatting
+        run: make proto-lint
+
+      - name: Check for breaking changes against main
+        if: github.event_name == 'pull_request'
+        run: |
+          # The first PR that adds protos has nothing on main to compare against.
+          if git ls-remote --exit-code origin main >/dev/null && \
+            curl -sfI "https://raw.githubusercontent.com/${{ github.repository }}/main/buf.yaml" >/dev/null; then
+            make proto-breaking BREAKING_AGAINST="https://github.com/${{ github.repository }}.git#branch=main"
+          else
+            echo "main has no protos yet; skipping."
+          fi
+
+  generated:
+    name: Generated code is current
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Regenerate and compare
+        run: make generated-check

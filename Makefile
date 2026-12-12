@@ -3,6 +3,13 @@
 GOLANGCI_LINT_VERSION := v2.16.0
 GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
+# Pinned for the same reason: local runs and CI must format, lint and generate identically.
+BUF_VERSION := v1.55.1
+BUF := go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+
+# What proto-breaking compares against; CI points it at the remote main branch.
+BREAKING_AGAINST ?= .git#branch=main
+
 TEMPORAL_DB := .temporal/dev.db
 
 .DEFAULT_GOAL := help
@@ -12,7 +19,7 @@ TEMPORAL_DB := .temporal/dev.db
 help:
 	@echo 'Usage: make <target>'
 	@echo ''
-	@awk '/^## / { sub(/^## /, ""); i = index($$0, ": "); printf "  %-10s %s\n", substr($$0, 1, i - 1), substr($$0, i + 2) }' $(MAKEFILE_LIST)
+	@awk '/^## / { sub(/^## /, ""); i = index($$0, ": "); printf "  %-16s %s\n", substr($$0, 1, i - 1), substr($$0, i + 2) }' $(MAKEFILE_LIST)
 
 ## run: start the app with Encore (gateway on http://api.localhost:4000).
 .PHONY: run
@@ -56,6 +63,41 @@ tidy:
 	go mod tidy
 	git diff --exit-code -- go.mod go.sum
 
+## proto: regenerate Go code from the protos into gen/go.
+.PHONY: proto
+proto:
+	rm -rf gen/go
+	$(BUF) generate
+
+## proto-lint: lint the protos and check their formatting.
+.PHONY: proto-lint
+proto-lint:
+	$(BUF) lint
+	$(BUF) format --diff --exit-code
+
+## proto-breaking: fail on wire- or source-incompatible proto changes against main.
+.PHONY: proto-breaking
+proto-breaking:
+	$(BUF) breaking --against '$(BREAKING_AGAINST)'
+
+## proto-deps: copy the third-party protos the contract imports into third_party/proto, at the versions in buf.lock.
+.PHONY: proto-deps
+proto-deps:
+	rm -rf third_party/proto
+	$(BUF) export . -o third_party/proto
+	rm -rf third_party/proto/fees
+
+## generate: regenerate everything generated: protobuf code, third-party protos and mocks.
+.PHONY: generate
+generate: proto proto-deps
+	go generate ./...
+
+## generated-check: fail if generated files differ from what the sources produce.
+.PHONY: generated-check
+generated-check: generate
+	git add -N gen third_party
+	git diff --exit-code -- gen third_party '*_test.go'
+
 ## check: everything CI runs.
 .PHONY: check
-check: tidy build lint vuln test
+check: tidy build proto-lint lint vuln test generated-check

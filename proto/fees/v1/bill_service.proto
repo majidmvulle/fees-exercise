@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package fees.v1;
+
+import "buf/validate/validate.proto";
+import "fees/v1/bill.proto";
+import "google/api/annotations.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "google/type/money.proto";
+
+// BillService opens bills, accrues fees on them and closes them at the end of the billing period.
+// Each bill is backed by one Temporal workflow.
+service BillService {
+  // CreateBill opens a bill for a customer's billing period. A second call for the same customer and
+  // period_start_at fails with ALREADY_EXISTS.
+  rpc CreateBill(CreateBillRequest) returns (CreateBillResponse) {
+    option (google.api.http) = {
+      post: "/v1/customers/{customer_id}/bills"
+      body: "*"
+    };
+  }
+
+  // GetBill returns a bill's status and totals.
+  rpc GetBill(GetBillRequest) returns (GetBillResponse) {
+    option (google.api.http) = {get: "/v1/bills/{bill_id}"};
+  }
+
+  // GetCurrentBill returns the customer's open bill whose period contains the current time, so fee
+  // producers needn't track bill IDs. Fails with NOT_FOUND if there is none.
+  rpc GetCurrentBill(GetCurrentBillRequest) returns (GetCurrentBillResponse) {
+    option (google.api.http) = {get: "/v1/customers/{customer_id}/bills:current"};
+  }
+
+  // ListBills lists bills, newest period first, optionally for one customer and filtered by status
+  // and currency.
+  rpc ListBills(ListBillsRequest) returns (ListBillsResponse) {
+    option (google.api.http) = {
+      get: "/v1/bills"
+      additional_bindings: {get: "/v1/customers/{customer_id}/bills"}
+    };
+  }
+
+  // AddLineItem accrues a fee on an open bill and returns once it is durably recorded. Fails with
+  // FAILED_PRECONDITION if the bill is closed, and INVALID_ARGUMENT if the amount's currency differs
+  // from the bill's or has more precision than the currency allows.
+  rpc AddLineItem(AddLineItemRequest) returns (AddLineItemResponse) {
+    option (google.api.http) = {
+      post: "/v1/bills/{bill_id}/line-items"
+      body: "*"
+    };
+  }
+
+  // ListBillLineItems lists a bill's line items in the order they were accepted.
+  rpc ListBillLineItems(ListBillLineItemsRequest) returns (ListBillLineItemsResponse) {
+    option (google.api.http) = {get: "/v1/bills/{bill_id}/line-items"};
+  }
+
+  // CloseBill asks the bill to close. It returns as soon as the request is delivered; the bill then
+  // freezes its line items and starts charging. Read the outcome with GetBill. Closing an already
+  // closed bill succeeds and changes nothing.
+  rpc CloseBill(CloseBillRequest) returns (CloseBillResponse) {
+    option (google.api.http) = {
+      post: "/v1/bills/{bill_id}:close"
+      body: "*"
+    };
+  }
+}
+
+// CreateBillRequest opens a bill.
+message CreateBillRequest {
+  option (buf.validate.message).cel = {
+    id: "period_end_after_start"
+    message: "period_end_at must be after period_start_at"
+    expression: "this.period_end_at > this.period_start_at"
+  };
+
+  // customer_id identifies the billed customer in the calling system.
+  string customer_id = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"];
+  // currency_code is the bill's ISO 4217 currency.
+  string currency_code = 2 [(buf.validate.field).string = {
+    in: [
+      "GEL",
+      "USD",
+      "OMR"
+    ]
+  }];
+  // period_start_at is the inclusive start of the billing period.
+  google.protobuf.Timestamp period_start_at = 3 [(buf.validate.field).required = true];
+  // period_end_at is the exclusive end of the billing period.
+  google.protobuf.Timestamp period_end_at = 4 [(buf.validate.field).required = true];
+  // close_grace_period overrides the service's default grace period for this bill, from 0 to 7 days.
+  google.protobuf.Duration close_grace_period = 5 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 604800}
+  }];
+}
+
+// CreateBillResponse returns the opened bill.
+message CreateBillResponse {
+  // bill is the opened bill.
+  Bill bill = 1;
+}
+
+// GetBillRequest identifies a bill.
+message GetBillRequest {
+  // bill_id is the bill to return.
+  string bill_id = 1 [(buf.validate.field).string.uuid = true];
+}
+
+// GetBillResponse returns a bill.
+message GetBillResponse {
+  // bill is the requested bill.
+  Bill bill = 1;
+}
+
+// GetCurrentBillRequest identifies a customer.
+message GetCurrentBillRequest {
+  // customer_id is the customer whose open bill to return.
+  string customer_id = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"];
+}
+
+// GetCurrentBillResponse returns a customer's open bill.
+message GetCurrentBillResponse {
+  // bill is the customer's open bill.
+  Bill bill = 1;
+}
+
+// ListBillsRequest filters and pages bills.
+message ListBillsRequest {
+  // customer_id limits the list to one customer when set.
+  string customer_id = 1 [(buf.validate.field) = {
+    string: {pattern: "^[A-Za-z0-9_-]{1,64}$"}
+    ignore: IGNORE_IF_ZERO_VALUE
+  }];
+  // status limits the list to bills in this state when set.
+  BillStatus status = 2 [(buf.validate.field).enum.defined_only = true];
+  // currency_code limits the list to bills in this currency when set.
+  string currency_code = 3 [(buf.validate.field) = {
+    string: {
+      in: [
+        "GEL",
+        "USD",
+        "OMR"
+      ]
+    }
+    ignore: IGNORE_IF_ZERO_VALUE
+  }];
+  // page_size is the most bills to return, from 1 to 200; 0 means 50.
+  int32 page_size = 4 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 200
+  }];
+  // page_token is the next_page_token of the previous page, empty for the first page.
+  string page_token = 5;
+}
+
+// ListBillsResponse is one page of bills.
+message ListBillsResponse {
+  // bills are the bills on this page.
+  repeated Bill bills = 1;
+  // next_page_token fetches the next page; empty on the last page.
+  string next_page_token = 2;
+}
+
+// AddLineItemRequest accrues a fee.
+message AddLineItemRequest {
+  // bill_id is the bill to add the fee to.
+  string bill_id = 1 [(buf.validate.field).string.uuid = true];
+  // idempotency_key is the caller's unique key for this fee; retries must reuse it.
+  string idempotency_key = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 128
+  }];
+  // description says what the fee is for.
+  string description = 3 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // amount is the fee: positive, in the bill's currency, in whole minor units of that currency.
+  google.type.Money amount = 4 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).cel = {
+      id: "amount_positive"
+      message: "amount must be positive"
+      expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+    }
+  ];
+}
+
+// AddLineItemResponse returns the recorded line item and the bill it changed.
+message AddLineItemResponse {
+  // line_item is the recorded line item; on a retry, the one recorded the first time.
+  LineItem line_item = 1;
+  // bill is the bill after the line item was added.
+  Bill bill = 2;
+}
+
+// ListBillLineItemsRequest pages a bill's line items.
+message ListBillLineItemsRequest {
+  // bill_id is the bill whose line items to list.
+  string bill_id = 1 [(buf.validate.field).string.uuid = true];
+  // page_size is the most line items to return, from 1 to 200; 0 means 50.
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 200
+  }];
+  // page_token is the next_page_token of the previous page, empty for the first page.
+  string page_token = 3;
+}
+
+// ListBillLineItemsResponse is one page of line items.
+message ListBillLineItemsResponse {
+  // line_items are the line items on this page.
+  repeated LineItem line_items = 1;
+  // next_page_token fetches the next page; empty on the last page.
+  string next_page_token = 2;
+}
+
+// CloseBillRequest identifies the bill to close.
+message CloseBillRequest {
+  // bill_id is the bill to close.
+  string bill_id = 1 [(buf.validate.field).string.uuid = true];
+}
+
+// CloseBillResponse is empty: success means the close request was delivered to the bill.
+message CloseBillResponse {}
