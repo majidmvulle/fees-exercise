@@ -246,11 +246,14 @@ func (x *GetBillResponse) GetBill() *Bill {
 	return nil
 }
 
-// GetCurrentBillRequest identifies a customer.
+// GetCurrentBillRequest identifies a customer and the currency of the bill wanted.
 type GetCurrentBillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// customer_id is the customer whose open bill to return.
-	CustomerId    string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
+	CustomerId string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
+	// currency_code is the ISO 4217 currency of the bill to return. A customer can hold open bills in several
+	// currencies, and a fee can only go on a bill in its own.
+	CurrencyCode  string `protobuf:"bytes,2,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -288,6 +291,13 @@ func (*GetCurrentBillRequest) Descriptor() ([]byte, []int) {
 func (x *GetCurrentBillRequest) GetCustomerId() string {
 	if x != nil {
 		return x.CustomerId
+	}
+	return ""
+}
+
+func (x *GetCurrentBillRequest) GetCurrencyCode() string {
+	if x != nil {
+		return x.CurrencyCode
 	}
 	return ""
 }
@@ -823,10 +833,11 @@ const file_fees_v1_bill_service_proto_rawDesc = "" +
 	"\x0eGetBillRequest\x12!\n" +
 	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\"4\n" +
 	"\x0fGetBillResponse\x12!\n" +
-	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"V\n" +
+	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"\x91\x01\n" +
 	"\x15GetCurrentBillRequest\x12=\n" +
 	"\vcustomer_id\x18\x01 \x01(\tB\x1c\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\n" +
-	"customerId\";\n" +
+	"customerId\x129\n" +
+	"\rcurrency_code\x18\x02 \x01(\tB\x14\xbaH\x11r\x0fR\x03GELR\x03USDR\x03OMRR\fcurrencyCode\";\n" +
 	"\x16GetCurrentBillResponse\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"\x91\x02\n" +
 	"\x10ListBillsRequest\x12@\n" +

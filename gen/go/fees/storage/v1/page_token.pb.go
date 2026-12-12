@@ -27,13 +27,17 @@ const (
 // already read, and a tampered token can only skip to another position in a listing the caller may see.
 type PageToken struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
+	// version is the layout of the token. A token of another version is rejected, so changing the sort order or
+	// these fields can't make an old token silently point somewhere else.
+	Version uint32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
 	// filter_digest identifies the filters of the listing that issued the token. A token presented with different
 	// filters is rejected, so changing filters mid-listing can't silently mix two listings.
-	FilterDigest []byte `protobuf:"bytes,1,opt,name=filter_digest,json=filterDigest,proto3" json:"filter_digest,omitempty"`
-	// after_period_start_at is the period start of the last bill on the previous page. Unset for line items.
-	AfterPeriodStartAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=after_period_start_at,json=afterPeriodStartAt,proto3" json:"after_period_start_at,omitempty"`
-	// after_id is the ID of the last bill or line item on the previous page.
-	AfterId       string `protobuf:"bytes,3,opt,name=after_id,json=afterId,proto3" json:"after_id,omitempty"`
+	FilterDigest []byte `protobuf:"bytes,2,opt,name=filter_digest,json=filterDigest,proto3" json:"filter_digest,omitempty"`
+	// after_time is the first sort key of the last row on the previous page: a bill's period_start_at, or a line
+	// item's created_at.
+	AfterTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=after_time,json=afterTime,proto3" json:"after_time,omitempty"`
+	// after_id is the ID of the last row on the previous page, the second sort key.
+	AfterId       string `protobuf:"bytes,4,opt,name=after_id,json=afterId,proto3" json:"after_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -68,6 +72,13 @@ func (*PageToken) Descriptor() ([]byte, []int) {
 	return file_fees_storage_v1_page_token_proto_rawDescGZIP(), []int{0}
 }
 
+func (x *PageToken) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
 func (x *PageToken) GetFilterDigest() []byte {
 	if x != nil {
 		return x.FilterDigest
@@ -75,9 +86,9 @@ func (x *PageToken) GetFilterDigest() []byte {
 	return nil
 }
 
-func (x *PageToken) GetAfterPeriodStartAt() *timestamppb.Timestamp {
+func (x *PageToken) GetAfterTime() *timestamppb.Timestamp {
 	if x != nil {
-		return x.AfterPeriodStartAt
+		return x.AfterTime
 	}
 	return nil
 }
@@ -93,11 +104,13 @@ var File_fees_storage_v1_page_token_proto protoreflect.FileDescriptor
 
 const file_fees_storage_v1_page_token_proto_rawDesc = "" +
 	"\n" +
-	" fees/storage/v1/page_token.proto\x12\x0ffees.storage.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x9a\x01\n" +
-	"\tPageToken\x12#\n" +
-	"\rfilter_digest\x18\x01 \x01(\fR\ffilterDigest\x12M\n" +
-	"\x15after_period_start_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x12afterPeriodStartAt\x12\x19\n" +
-	"\bafter_id\x18\x03 \x01(\tR\aafterIdB\xca\x01\n" +
+	" fees/storage/v1/page_token.proto\x12\x0ffees.storage.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa0\x01\n" +
+	"\tPageToken\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12#\n" +
+	"\rfilter_digest\x18\x02 \x01(\fR\ffilterDigest\x129\n" +
+	"\n" +
+	"after_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tafterTime\x12\x19\n" +
+	"\bafter_id\x18\x04 \x01(\tR\aafterIdB\xca\x01\n" +
 	"\x13com.fees.storage.v1B\x0ePageTokenProtoP\x01ZEgithub.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1;storagev1\xa2\x02\x03FSX\xaa\x02\x0fFees.Storage.V1\xca\x02\x0fFees\\Storage\\V1\xe2\x02\x1bFees\\Storage\\V1\\GPBMetadata\xea\x02\x11Fees::Storage::V1b\x06proto3"
 
 var (
@@ -118,7 +131,7 @@ var file_fees_storage_v1_page_token_proto_goTypes = []any{
 	(*timestamppb.Timestamp)(nil), // 1: google.protobuf.Timestamp
 }
 var file_fees_storage_v1_page_token_proto_depIdxs = []int32{
-	1, // 0: fees.storage.v1.PageToken.after_period_start_at:type_name -> google.protobuf.Timestamp
+	1, // 0: fees.storage.v1.PageToken.after_time:type_name -> google.protobuf.Timestamp
 	1, // [1:1] is the sub-list for method output_type
 	1, // [1:1] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name

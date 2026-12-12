@@ -1,35 +1,36 @@
--- Bills and their line items, mirrored from the bill workflows. Temporal decides every change; these tables hold
--- each acknowledged change before the client hears of it, and keep closed bills after Temporal's retention ends.
+-- Bills, mirrored from the bill workflows. Temporal decides every change; this table holds each acknowledged change
+-- before the client hears of it, and keeps closed bills after Temporal's retention ends.
 --
--- Enum columns hold the value's `key` option from fees/v1/bill.proto (such as 'open'), not its number or full name.
+-- Enum columns hold the value's `key` option (fees/v1/options.proto), such as 'open', not its number or full name.
 -- Money is in minor units of currency_code (cents for USD, baisa for OMR).
 
-CREATE TABLE bills (
-    id                    UUID PRIMARY KEY,
-    customer_id           VARCHAR(64)  NOT NULL,
-    currency_code         VARCHAR(3)   NOT NULL,
-    status                VARCHAR(32)  NOT NULL,
-    period_start_at       TIMESTAMPTZ  NOT NULL,
-    period_end_at         TIMESTAMPTZ  NOT NULL,
-    close_grace_period_ns BIGINT       NOT NULL,
-    total_minor           BIGINT       NOT NULL DEFAULT 0,
+create table bills (
+    id                    uuid primary key,
+    customer_id           varchar(64)  not null,
+    currency_code         varchar(3)   not null,
+    status                varchar(32)  not null,
+    period_start_at       timestamptz  not null,
+    period_end_at         timestamptz  not null,
+    close_grace_period_ns bigint       not null,
+    total_minor           bigint       not null default 0,
     -- Rises with every recorded line item, so it also versions total_minor: an older write never replaces a newer one.
-    line_item_count       BIGINT       NOT NULL DEFAULT 0,
-    close_reason          VARCHAR(32),
-    created_at            TIMESTAMPTZ  NOT NULL,
-    closed_at             TIMESTAMPTZ,
-    charge_status         VARCHAR(32),
-    charge_completed_at   TIMESTAMPTZ,
+    line_item_count       bigint       not null default 0,
+    close_reason          varchar(32),
+    created_at            timestamptz  not null,
+    closed_at             timestamptz,
+    charge_status         varchar(32),
+    charge_completed_at   timestamptz,
 
-    CONSTRAINT bills_period_valid CHECK (period_end_at > period_start_at),
-    CONSTRAINT bills_grace_not_negative CHECK (close_grace_period_ns >= 0),
-    CONSTRAINT bills_total_not_negative CHECK (total_minor >= 0),
-    CONSTRAINT bills_line_item_count_not_negative CHECK (line_item_count >= 0)
+    constraint bills_period_valid check (period_end_at > period_start_at),
+    constraint bills_grace_not_negative check (close_grace_period_ns >= 0),
+    constraint bills_total_not_negative check (total_minor >= 0),
+    constraint bills_line_item_count_not_negative check (line_item_count >= 0)
 );
 
 -- ListBills, newest period first, for one customer or for all.
-CREATE INDEX bills_customer_period_idx ON bills (customer_id, period_start_at DESC, id DESC);
-CREATE INDEX bills_period_idx ON bills (period_start_at DESC, id DESC);
+create index bills_customer_period_idx on bills (customer_id, period_start_at desc, id desc);
+create index bills_period_idx on bills (period_start_at desc, id desc);
 
--- GetCurrentBill: a customer's open bills, latest period first.
-CREATE INDEX bills_open_customer_period_idx ON bills (customer_id, period_start_at DESC) WHERE status = 'open';
+-- GetCurrentBill: a customer's open bills in one currency, latest period first.
+create index bills_open_customer_currency_period_idx on bills (customer_id, currency_code, period_start_at desc)
+    where status = 'open';

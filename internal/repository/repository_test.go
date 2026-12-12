@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"sdk.encore.dev/v2/encoretest"
 
+	storagev1 "github.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1"
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	"github.com/majidmvulle/fees-exercise/internal/money"
 	"github.com/majidmvulle/fees-exercise/internal/repository"
@@ -191,29 +193,32 @@ func TestStore_GetCurrentBill(t *testing.T) {
 	now := december.Add(20 * 24 * time.Hour)
 
 	monthly := openBill(t, customer, december, usd)
-	overlapping := openBill(t, customer, december.Add(14*24*time.Hour), "GEL")
-	closedLater := openBill(t, customer, december.Add(15*24*time.Hour), usd)
+	overlapping := openBill(t, customer, december.Add(14*24*time.Hour), usd)
+	otherCurrency := openBill(t, customer, december.Add(15*24*time.Hour), "GEL")
+	closedLater := openBill(t, customer, december.Add(16*24*time.Hour), usd)
 	future := openBill(t, customer, now.Add(time.Hour), usd)
-	otherCustomer := openBill(t, "cust_2", december.Add(16*24*time.Hour), usd)
+	otherCustomer := openBill(t, "cust_2", december.Add(17*24*time.Hour), usd)
 
-	for _, bill := range []*feesv1.Bill{monthly, overlapping, closedLater, future, otherCustomer} {
+	for _, bill := range []*feesv1.Bill{monthly, overlapping, otherCurrency, closedLater, future, otherCustomer} {
 		mustInsert(ctx, t, store, bill)
 	}
 
 	mustFinalise(ctx, t, store, closeBill(t, closedLater, 0, 0))
 
-	current, err := store.GetCurrentBill(ctx, customer, now)
-	if err != nil {
-		t.Fatalf("GetCurrentBill: %v", err)
+	for currency, want := range map[string]*feesv1.Bill{usd: overlapping, "GEL": otherCurrency} {
+		current, err := store.GetCurrentBill(ctx, customer, currency, now)
+		if err != nil {
+			t.Fatalf("GetCurrentBill(%s): %v", currency, err)
+		}
+
+		if current.GetId() != want.GetId() {
+			t.Errorf("GetCurrentBill(%s) = bill starting %s, want the open bill with the latest start, %s",
+				currency, current.GetPeriodStartAt().AsTime(), want.GetPeriodStartAt().AsTime())
+		}
 	}
 
-	if current.GetId() != overlapping.GetId() {
-		t.Errorf("GetCurrentBill = bill starting %s, want the open bill with the latest start, %s",
-			current.GetPeriodStartAt().AsTime(), overlapping.GetPeriodStartAt().AsTime())
-	}
-
-	if _, err := store.GetCurrentBill(ctx, "cust_3", now); !errors.Is(err, repository.ErrNotFound) {
-		t.Errorf("GetCurrentBill for a customer with no bills: error = %v, want %v", err, repository.ErrNotFound)
+	if _, err := store.GetCurrentBill(ctx, customer, "OMR", now); !errors.Is(err, repository.ErrNotFound) {
+		t.Errorf("GetCurrentBill in a currency with no bills: error = %v, want %v", err, repository.ErrNotFound)
 	}
 }
 
@@ -266,16 +271,70 @@ func TestStore_ListBillsRejectsBadPageTokens(t *testing.T) {
 		t.Fatalf("ListBills: %v", err)
 	}
 
+	tampered := func(change func(token *storagev1.PageToken)) string {
+		return tamperedToken(t, first.GetNextPageToken(), change)
+	}
+
 	tokens := map[string]*feesv1.ListBillsRequest{
 		"other filters": {CustomerId: "cust_2", PageSize: 1, PageToken: first.GetNextPageToken()},
 		"not base64":    {CustomerId: customer, PageToken: "!!!"},
 		"not a token":   {CustomerId: customer, PageToken: "bm90LWEtdG9rZW4"},
+		"other version": {CustomerId: customer, PageToken: tampered(func(token *storagev1.PageToken) {
+			token.Version = 2
+		})},
+		"no sort time": {CustomerId: customer, PageToken: tampered(func(token *storagev1.PageToken) {
+			token.AfterTime = nil
+		})},
+		"id not a UUID": {CustomerId: customer, PageToken: tampered(func(token *storagev1.PageToken) {
+			token.AfterId = "not-a-uuid"
+		})},
 	}
 
 	for name, request := range tokens {
 		if _, err := store.ListBills(ctx, request); !errors.Is(err, repository.ErrInvalidPageToken) {
 			t.Errorf("%s: error = %v, want %v", name, err, repository.ErrInvalidPageToken)
 		}
+	}
+}
+
+func TestStore_ListBillLineItemsInTheOrderTheWorkflowAddedThem(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd)
+	mustInsert(ctx, t, store, bill)
+
+	// The second item's ID is generated first, as on a worker whose clock runs behind, so ID order is wrong.
+	second := lineItem(t, bill, "fee-2", 100)
+	first := lineItem(t, bill, "fee-1", 100)
+	second.CreatedAt = timestamppb.New(first.GetCreatedAt().AsTime().Add(time.Minute))
+
+	mustRecord(ctx, t, store, first, 100, 1)
+	mustRecord(ctx, t, store, second, 200, 2)
+
+	var got []string
+
+	request := &feesv1.ListBillLineItemsRequest{BillId: bill.GetId(), PageSize: 1}
+
+	for {
+		page, err := store.ListBillLineItems(ctx, request)
+		if err != nil {
+			t.Fatalf("ListBillLineItems: %v", err)
+		}
+
+		for _, item := range page.GetLineItems() {
+			got = append(got, item.GetIdempotencyKey())
+		}
+
+		if page.GetNextPageToken() == "" {
+			break
+		}
+
+		request.PageToken = page.GetNextPageToken()
+	}
+
+	if diff := cmp.Diff([]string{"fee-1", "fee-2"}, got); diff != "" {
+		t.Errorf("listed line items (-want +got):\n%s", diff)
 	}
 }
 
@@ -336,6 +395,30 @@ func TestStore_ListBillLineItemsOfAnEmptyOrMissingBill(t *testing.T) {
 	if !errors.Is(err, repository.ErrNotFound) {
 		t.Errorf("ListBillLineItems of a missing bill: error = %v, want %v", err, repository.ErrNotFound)
 	}
+}
+
+// tamperedToken decodes a page token, applies change and encodes it again, keeping its filter digest valid.
+func tamperedToken(t *testing.T, encoded string, change func(token *storagev1.PageToken)) string {
+	t.Helper()
+
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatalf("decoding page token: %v", err)
+	}
+
+	var token storagev1.PageToken
+	if err := proto.Unmarshal(raw, &token); err != nil {
+		t.Fatalf("decoding page token: %v", err)
+	}
+
+	change(&token)
+
+	raw, err = proto.Marshal(&token)
+	if err != nil {
+		t.Fatalf("encoding page token: %v", err)
+	}
+
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
 // begin gives the test its own migrated database and a store on it.

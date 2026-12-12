@@ -7,14 +7,19 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	storagev1 "github.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1"
 )
 
-// filterDigestSize is how many bytes of the filters' SHA-256 a page token keeps: enough to tell listings apart.
-const filterDigestSize = 16
+const (
+	// pageTokenVersion is the layout of the page tokens this code issues and accepts.
+	pageTokenVersion = 1
+	// filterDigestSize is how many bytes of the filters' SHA-256 a page token keeps: enough to tell listings apart.
+	filterDigestSize = 16
+)
 
 // filterDigest identifies a listing by its kind and filter values.
 func filterDigest(kind string, filters ...string) []byte {
@@ -23,9 +28,14 @@ func filterDigest(kind string, filters ...string) []byte {
 	return sum[:filterDigestSize]
 }
 
-// encodePageToken returns the opaque token for the page after the row at afterPeriodStart and afterID.
-func encodePageToken(digest []byte, afterPeriodStart *timestamppb.Timestamp, afterID string) string {
-	token := &storagev1.PageToken{FilterDigest: digest, AfterPeriodStartAt: afterPeriodStart, AfterId: afterID}
+// encodePageToken returns the opaque token for the page after the row whose sort key is (afterTime, afterID).
+func encodePageToken(digest []byte, afterTime *timestamppb.Timestamp, afterID string) string {
+	token := &storagev1.PageToken{
+		Version:      pageTokenVersion,
+		FilterDigest: digest,
+		AfterTime:    afterTime,
+		AfterId:      afterID,
+	}
 
 	encoded, err := proto.Marshal(token)
 	if err != nil {
@@ -53,12 +63,21 @@ func decodePageToken(encoded string, digest []byte) (*storagev1.PageToken, error
 		return nil, fmt.Errorf("%w: %w", ErrInvalidPageToken, err)
 	}
 
+	if token.GetVersion() != pageTokenVersion {
+		return nil, fmt.Errorf("%w: version %d is not supported", ErrInvalidPageToken, token.GetVersion())
+	}
+
 	if !bytes.Equal(token.GetFilterDigest(), digest) {
 		return nil, fmt.Errorf("%w: it was issued for different filters", ErrInvalidPageToken)
 	}
 
-	if token.GetAfterId() == "" {
-		return nil, fmt.Errorf("%w: it has no position", ErrInvalidPageToken)
+	// Checked here, so a crafted position is the caller's error, not a failed query.
+	if token.GetAfterTime() == nil || token.GetAfterTime().CheckValid() != nil {
+		return nil, fmt.Errorf("%w: it has no valid sort time", ErrInvalidPageToken)
+	}
+
+	if _, err := uuid.Parse(token.GetAfterId()); err != nil {
+		return nil, fmt.Errorf("%w: its position is not an ID: %w", ErrInvalidPageToken, err)
 	}
 
 	return &token, nil

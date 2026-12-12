@@ -1,1 +1,1 @@
-DROP TABLE bills;
+drop table bills;

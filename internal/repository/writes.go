@@ -31,10 +31,10 @@ func (s *Store) InsertBill(ctx context.Context, bill *feesv1.Bill) error {
 	}
 
 	_, err = s.write.Exec(ctx, `
-		INSERT INTO bills (id, customer_id, currency_code, status, period_start_at, period_end_at,
+		insert into bills (id, customer_id, currency_code, status, period_start_at, period_end_at,
 			close_grace_period_ns, total_minor, line_item_count, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT (id) DO NOTHING`,
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		on conflict (id) do nothing`,
 		bill.GetId(), bill.GetCustomerId(), bill.GetCurrencyCode(), status,
 		bill.GetPeriodStartAt().AsTime(), bill.GetPeriodEndAt().AsTime(),
 		bill.GetCloseGracePeriod().AsDuration().Nanoseconds(), total, bill.GetLineItemCount(),
@@ -69,15 +69,15 @@ func (s *Store) RecordLineItem(
 
 	return s.inTransaction(ctx, func(tx *postgres.Tx) error {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO bills_line_items (id, bill_id, idempotency_key, description, amount_minor, currency_code,
+			insert into bills_line_items (id, bill_id, idempotency_key, description, amount_minor, currency_code,
 				created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (bill_id, idempotency_key) DO UPDATE SET
-				id = EXCLUDED.id,
-				description = EXCLUDED.description,
-				amount_minor = EXCLUDED.amount_minor,
-				currency_code = EXCLUDED.currency_code,
-				created_at = EXCLUDED.created_at`,
+			values ($1, $2, $3, $4, $5, $6, $7)
+			on conflict (bill_id, idempotency_key) do update set
+				id = excluded.id,
+				description = excluded.description,
+				amount_minor = excluded.amount_minor,
+				currency_code = excluded.currency_code,
+				created_at = excluded.created_at`,
 			item.GetId(), item.GetBillId(), item.GetIdempotencyKey(), item.GetDescription(), amount,
 			item.GetAmount().GetCurrencyCode(), item.GetCreatedAt().AsTime())
 		if err != nil {
@@ -85,8 +85,8 @@ func (s *Store) RecordLineItem(
 		}
 
 		_, err = tx.Exec(ctx, `
-			UPDATE bills SET total_minor = $2, line_item_count = $3
-			WHERE id = $1 AND line_item_count <= $3`,
+			update bills set total_minor = $2, line_item_count = $3
+			where id = $1 and line_item_count <= $3`,
 			item.GetBillId(), totalMinor, lineItemCount)
 		if err != nil {
 			return fmt.Errorf("updating total of bill %s: %w", item.GetBillId(), err)
@@ -113,14 +113,14 @@ func (s *Store) FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs
 
 	return s.inTransaction(ctx, func(tx *postgres.Tx) error {
 		result, err := tx.Exec(ctx, `
-			UPDATE bills SET
+			update bills set
 				status = $2,
 				close_reason = $3,
 				closed_at = $4,
 				total_minor = $5,
 				line_item_count = $6,
-				charge_status = CASE WHEN charge_status IN ('succeeded', 'failed') THEN charge_status ELSE $7 END
-			WHERE id = $1`,
+				charge_status = case when charge_status in ('succeeded', 'failed') then charge_status else $7 end
+			where id = $1`,
 			bill.GetId(), keys[0], keys[1], optionalTime(bill.GetClosedAt()), total, bill.GetLineItemCount(), keys[2])
 		if err != nil {
 			return fmt.Errorf("finalising bill %s: %w", bill.GetId(), err)
@@ -130,12 +130,12 @@ func (s *Store) FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs
 			return fmt.Errorf("finalising bill %s: %w", bill.GetId(), errBillMissing)
 		}
 
-		// A nil slice would be NULL, and "<> ALL(NULL)" matches nothing, so an empty bill would keep its orphans.
+		// A nil slice would be NULL, and "<> all(null)" matches nothing, so an empty bill would keep its orphans.
 		if lineItemIDs == nil {
 			lineItemIDs = []string{}
 		}
 
-		_, err = tx.Exec(ctx, `DELETE FROM bills_line_items WHERE bill_id = $1 AND id <> ALL($2::text[]::uuid[])`,
+		_, err = tx.Exec(ctx, `delete from bills_line_items where bill_id = $1 and id <> all($2::text[]::uuid[])`,
 			bill.GetId(), lineItemIDs)
 		if err != nil {
 			return fmt.Errorf("deleting orphan line items of bill %s: %w", bill.GetId(), err)
@@ -152,7 +152,7 @@ func (s *Store) RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error {
 		return err
 	}
 
-	result, err := s.write.Exec(ctx, `UPDATE bills SET charge_status = $2, charge_completed_at = $3 WHERE id = $1`,
+	result, err := s.write.Exec(ctx, `update bills set charge_status = $2, charge_completed_at = $3 where id = $1`,
 		bill.GetId(), chargeStatus, optionalTime(bill.GetChargeCompletedAt()))
 	if err != nil {
 		return fmt.Errorf("recording charge of bill %s: %w", bill.GetId(), err)

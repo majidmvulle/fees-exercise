@@ -37,7 +37,7 @@ type whereClause struct {
 
 // GetBill returns a bill, or ErrNotFound.
 func (s *Store) GetBill(ctx context.Context, billID string) (*feesv1.Bill, error) {
-	bill, err := scanBill(s.read.QueryRow(ctx, `SELECT `+billColumns+` FROM bills WHERE id = $1`, billID))
+	bill, err := scanBill(s.read.QueryRow(ctx, `select `+billColumns+` from bills where id = $1`, billID))
 	if err != nil {
 		return nil, fmt.Errorf("getting bill %s: %w", billID, err)
 	}
@@ -45,17 +45,20 @@ func (s *Store) GetBill(ctx context.Context, billID string) (*feesv1.Bill, error
 	return bill, nil
 }
 
-// GetCurrentBill returns the customer's open bill whose period contains now, or ErrNotFound. Periods may overlap;
-// the bill with the latest period start wins.
-func (s *Store) GetCurrentBill(ctx context.Context, customerID string, now time.Time) (*feesv1.Bill, error) {
+// GetCurrentBill returns the customer's open bill in currencyCode whose period contains now, or ErrNotFound.
+// Periods may overlap; the bill with the latest period start wins.
+func (s *Store) GetCurrentBill(
+	ctx context.Context, customerID, currencyCode string, now time.Time,
+) (*feesv1.Bill, error) {
 	bill, err := scanBill(s.read.QueryRow(ctx, `
-		SELECT `+billColumns+` FROM bills
-		WHERE customer_id = $1 AND status = 'open' AND period_start_at <= $2 AND period_end_at > $2
-		ORDER BY period_start_at DESC, id DESC
-		LIMIT 1`,
-		customerID, now))
+		select `+billColumns+` from bills
+		where customer_id = $1 and currency_code = $2 and status = 'open'
+			and period_start_at <= $3 and period_end_at > $3
+		order by period_start_at desc, id desc
+		limit 1`,
+		customerID, currencyCode, now))
 	if err != nil {
-		return nil, fmt.Errorf("getting current bill of customer %s: %w", customerID, err)
+		return nil, fmt.Errorf("getting current %s bill of customer %s: %w", currencyCode, customerID, err)
 	}
 
 	return bill, nil
@@ -82,12 +85,12 @@ func (s *Store) ListBills(ctx context.Context, request *feesv1.ListBillsRequest)
 	query.addIf(request.GetCurrencyCode() != "", "currency_code = ", request.GetCurrencyCode())
 
 	if after != nil {
-		query.addKeyset("(period_start_at, id) < ", after.GetAfterPeriodStartAt().AsTime(), after.GetAfterId())
+		query.addKeyset("(period_start_at, id) < ", after.GetAfterTime().AsTime(), after.GetAfterId())
 	}
 
 	pageSize := pageSizeOrDefault(request.GetPageSize())
-	sql := `SELECT ` + billColumns + ` FROM bills` + query.String() +
-		` ORDER BY period_start_at DESC, id DESC LIMIT ` + strconv.Itoa(pageSize+1)
+	sql := `select ` + billColumns + ` from bills` + query.String() +
+		` order by period_start_at desc, id desc limit ` + strconv.Itoa(pageSize+1)
 
 	bills, err := queryAll(ctx, s.read, sql, query.args, scanBill)
 	if err != nil {
@@ -105,7 +108,8 @@ func (s *Store) ListBills(ctx context.Context, request *feesv1.ListBillsRequest)
 }
 
 // ListBillLineItems returns one page of a bill's line items in the order they were added, or ErrNotFound if the
-// bill does not exist.
+// bill does not exist. They are ordered by created_at, the workflow's clock when each was added, which never goes
+// back within a bill; the ID only breaks ties. The ID alone would follow the worker's clock, which can.
 func (s *Store) ListBillLineItems(
 	ctx context.Context, request *feesv1.ListBillLineItemsRequest,
 ) (*feesv1.ListBillLineItemsResponse, error) {
@@ -121,12 +125,12 @@ func (s *Store) ListBillLineItems(
 	query.addIf(true, "bill_id = ", request.GetBillId())
 
 	if after != nil {
-		query.addIf(true, "id > ", after.GetAfterId())
+		query.addKeyset("(created_at, id) > ", after.GetAfterTime().AsTime(), after.GetAfterId())
 	}
 
 	pageSize := pageSizeOrDefault(request.GetPageSize())
-	sql := `SELECT ` + lineItemColumns + ` FROM bills_line_items` + query.String() +
-		` ORDER BY id LIMIT ` + strconv.Itoa(pageSize+1)
+	sql := `select ` + lineItemColumns + ` from bills_line_items` + query.String() +
+		` order by created_at, id limit ` + strconv.Itoa(pageSize+1)
 
 	items, err := queryAll(ctx, s.read, sql, query.args, scanLineItem)
 	if err != nil {
@@ -142,7 +146,8 @@ func (s *Store) ListBillLineItems(
 	response := &feesv1.ListBillLineItemsResponse{LineItems: items}
 	if len(items) > pageSize {
 		response.LineItems = items[:pageSize]
-		response.NextPageToken = encodePageToken(digest, nil, items[pageSize-1].GetId())
+		last := items[pageSize-1]
+		response.NextPageToken = encodePageToken(digest, last.GetCreatedAt(), last.GetId())
 	}
 
 	return response, nil
@@ -151,7 +156,7 @@ func (s *Store) ListBillLineItems(
 // checkBillExists returns ErrNotFound unless the bill is stored.
 func (s *Store) checkBillExists(ctx context.Context, billID string) error {
 	var exists bool
-	if err := s.read.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM bills WHERE id = $1)`, billID).Scan(&exists); err != nil {
+	if err := s.read.QueryRow(ctx, `select exists (select 1 from bills where id = $1)`, billID).Scan(&exists); err != nil {
 		return fmt.Errorf("checking bill %s exists: %w", billID, err)
 	}
 
@@ -183,7 +188,7 @@ func (w *whereClause) String() string {
 		return ""
 	}
 
-	return " WHERE " + strings.Join(w.conditions, " AND ")
+	return " where " + strings.Join(w.conditions, " and ")
 }
 
 // queryAll runs a query and scans every row with scan.
