@@ -109,6 +109,8 @@ func TestClient_ClassifiesTemporalErrors(t *testing.T) {
 		},
 		{"timed out", &client.WorkflowUpdateServiceTimeoutOrCanceledError{}, workflow.ErrUnavailable},
 		{"deadline", context.DeadlineExceeded, workflow.ErrUnavailable},
+		{"Temporal unreachable", serviceerror.NewUnavailable("connection refused"), workflow.ErrUnavailable},
+		{"Temporal deadline", serviceerror.NewDeadlineExceeded("deadline exceeded"), workflow.ErrUnavailable},
 		{"rejected by the workflow", rejected, rejected},
 	}
 
