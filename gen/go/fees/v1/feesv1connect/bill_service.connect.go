@@ -95,8 +95,9 @@ var (
 
 // BillServiceClient is a client for the fees.v1.BillService service.
 type BillServiceClient interface {
-	// CreateBill opens a bill for a customer's billing period. A second call for the same customer and
-	// period_start_at fails with ALREADY_EXISTS.
+	// CreateBill opens a bill for a customer's billing period in one currency. Repeating the request
+	// returns the existing bill; a request for the same customer, currency and period_start_at with a
+	// different period_end_at or close_grace_period fails with ALREADY_EXISTS.
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)
@@ -108,8 +109,9 @@ type BillServiceClient interface {
 	// and currency.
 	ListBills(context.Context, *v1.ListBillsRequest) (*v1.ListBillsResponse, error)
 	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. Fails with
-	// FAILED_PRECONDITION if the bill is closed, and INVALID_ARGUMENT if the amount's currency differs
-	// from the bill's or has more precision than the currency allows.
+	// FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount's currency differs
+	// from the bill's or has more precision than the currency allows, and ALREADY_EXISTS if the
+	// idempotency key was used for a different line item.
 	AddLineItem(context.Context, *v1.AddLineItemRequest) (*v1.AddLineItemResponse, error)
 	// ListBillLineItems lists a bill's line items in the order they were accepted.
 	ListBillLineItems(context.Context, *v1.ListBillLineItemsRequest) (*v1.ListBillLineItemsResponse, error)
@@ -127,8 +129,9 @@ func NewBillServiceClient(client *connect.Client) BillServiceClient {
 
 // BillServiceHandler is an implementation of the fees.v1.BillService service.
 type BillServiceHandler interface {
-	// CreateBill opens a bill for a customer's billing period. A second call for the same customer and
-	// period_start_at fails with ALREADY_EXISTS.
+	// CreateBill opens a bill for a customer's billing period in one currency. Repeating the request
+	// returns the existing bill; a request for the same customer, currency and period_start_at with a
+	// different period_end_at or close_grace_period fails with ALREADY_EXISTS.
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)
@@ -140,8 +143,9 @@ type BillServiceHandler interface {
 	// and currency.
 	ListBills(context.Context, *v1.ListBillsRequest) (*v1.ListBillsResponse, error)
 	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. Fails with
-	// FAILED_PRECONDITION if the bill is closed, and INVALID_ARGUMENT if the amount's currency differs
-	// from the bill's or has more precision than the currency allows.
+	// FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount's currency differs
+	// from the bill's or has more precision than the currency allows, and ALREADY_EXISTS if the
+	// idempotency key was used for a different line item.
 	AddLineItem(context.Context, *v1.AddLineItemRequest) (*v1.AddLineItemResponse, error)
 	// ListBillLineItems lists a bill's line items in the order they were accepted.
 	ListBillLineItems(context.Context, *v1.ListBillLineItemsRequest) (*v1.ListBillLineItemsResponse, error)

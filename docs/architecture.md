@@ -119,14 +119,17 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - `ListBillLineItems` orders by `(created_at, id)`, not by ID alone. A v7 ID carries the worker's wall clock, which
     can run behind on another worker; `created_at` is `workflow.Now`, which never goes back within a bill.
 - **Workflow ID = `bill-{bill_id}`**, with reuse policy *reject duplicate*. That enforces at most one bill per customer
-  per currency per period. A repeated CreateBill returns `ALREADY_EXISTS` (409) carrying the existing bill ID.
-- **The `Initialise` Update is idempotent.** It stores the bill only the first time and reports `Created`. A CreateBill
-  retried after a lost reply reaches the same workflow, gets `Created = false`, and answers `ALREADY_EXISTS` with the
-  bill ID, rather than failing because the workflow already exists.
+  per currency per period, and a closed bill's workflow is never started again.
+- **CreateBill is idempotent.** A repeat of the same request returns the existing bill (200), so a client retrying
+  after a lost reply needs no special handling. A request for the same customer, currency and period start with a
+  different period end or grace period is `ALREADY_EXISTS` (409), with the existing bill ID in the error. A request
+  that leaves the grace period out matches any.
+- **The `Initialise` Update is idempotent.** It stores the bill only the first time and reports `Created`, and it
+  returns the stored bill either way, so the API compares the parameters without another read.
 - **Line items carry a client-supplied `idempotency_key`.** The workflow keeps a set of seen keys, so a retried Update
   returns the original line item instead of adding a duplicate. The Update ID is set to the same key.
-  - The same key with a different description or amount is rejected (`IdempotencyKeyReused`, `INVALID_ARGUMENT`), so a
-    client that reuses a key by mistake learns of it instead of silently losing a fee.
+  - The same key with a different description or amount is rejected (`IdempotencyKeyReused`, `ALREADY_EXISTS`, 409),
+    so a client that reuses a key by mistake learns of it instead of silently losing a fee.
   - The check runs before the closed check: a retry of an item accepted before the bill closed still returns the
     original.
 - **Periods** are half-open `[period_start, period_end)` in UTC.
@@ -163,6 +166,23 @@ the dev server).
 
 CreateBill uses Temporal's Update-with-Start. It starts the workflow and waits on an `Initialise` Update that runs
 `RecordBill`, so the API replies only once the bill row exists. A GetBill straight after CreateBill never 404s.
+
+The API reads Postgres first and answers from the stored bill if there is one. Without that check, a CreateBill after
+retention has deleted a closed bill's workflow would start a fresh workflow and reopen the bill. The reject-duplicate
+reuse policy covers the gap between the read and the start: a bill whose workflow finished in between is answered from
+storage too.
+
+### When the workflow is gone
+
+A closed bill's workflow finishes, and retention later deletes it. The API asks Postgres why a workflow isn't running:
+
+| Call | Bill stored and closed | No bill stored |
+| --- | --- | --- |
+| `CreateBill` | the stored bill, or 409 if the parameters differ | starts the workflow |
+| `AddLineItem` | `FAILED_PRECONDITION` (`BILL_CLOSED`) | `NOT_FOUND` |
+| `CloseBill` | success: closing a closed bill is a no-op | `NOT_FOUND` |
+
+An open bill with no running workflow should not happen; it is logged and reported as `INTERNAL`.
 
 ### Write path: AddLineItem
 
@@ -264,16 +284,37 @@ provisions that database in Docker, so `make test` and CI run the whole suite th
 
 | RPC | REST | Semantics |
 | --- | --- | --- |
-| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. 409 (`ALREADY_EXISTS`) if a bill exists for the period. |
+| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. A repeat returns the existing bill; 409 (`ALREADY_EXISTS`) if it differs. |
 | `GetBill` | `GET /v1/bills/{bill_id}` | Status, charge status, total, line item count, timestamps. |
 | `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current?currency_code=USD` | The customer's open bill in a currency, so fee producers needn't track bill IDs. Latest period start wins on overlap. 404 if none. |
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency, period range. Keyset pagination. |
 | `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update. 400 if closed (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`). |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
-| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; returns once delivered. |
+| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; returns once delivered. Closing a closed bill succeeds. |
 
 Response messages carry no `bool success` fields: a Connect error code reports failure, and a successful call is the
 success.
+
+### Errors (Decided)
+
+Every error the service raises carries a `google.rpc.ErrorInfo` detail with domain `fees.majidmvulle` and a stable
+reason. Clients branch on the reason, never on the message. Errors from request validation (protovalidate) carry its
+own `buf.validate.Violations` detail instead.
+
+| Reason | Code (HTTP) | When |
+| --- | --- | --- |
+| `BILL_NOT_FOUND` | `NOT_FOUND` (404) | no such bill, or no current bill for the customer and currency |
+| `BILL_EXISTS` | `ALREADY_EXISTS` (409) | CreateBill differs from the bill already there; metadata `bill_id` |
+| `BILL_CLOSED` | `FAILED_PRECONDITION` (400) | a line item for a closed bill |
+| `INVALID_LINE_ITEM` | `INVALID_ARGUMENT` (400) | currency mismatch, sub-minor precision, total overflow |
+| `IDEMPOTENCY_KEY_REUSED` | `ALREADY_EXISTS` (409) | the key was used for a different line item |
+| `TOO_MANY_LINE_ITEMS` | `RESOURCE_EXHAUSTED` (429) | the bill reached its line item limit |
+| `INVALID_PAGE_TOKEN` | `INVALID_ARGUMENT` (400) | a token from another query, or tampered with |
+| `BILL_NOT_READY` | `UNAVAILABLE` (503) | the bill's workflow has not stored it yet; retry |
+| `STORAGE_UNAVAILABLE` | `UNAVAILABLE` (503) | Postgres failed while a caller waited; retry |
+| `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | the workflow did not answer within `workflow_timeout`, typically no worker; retry |
+
+Anything else is `INTERNAL` with a generic message; the cause is logged, never returned.
 
 ### Validation and third-party protos (Decided)
 
@@ -282,7 +323,7 @@ Validation happens in three layers:
 1. **Request shape: protovalidate**, before any handler runs. Rules live in `bill_service.proto` as annotations: UUID
    bill IDs, the supported currencies, positive amounts, field lengths, `period_end_at > period_start_at`, page size.
    `connectrpc.com/validate` enforces them identically for gRPC, Connect and REST, and clients see them in the contract.
-2. **Business rules: Go**, in the service layer and the workflow. These depend on the bill's state, which annotations
+2. **Business rules: Go**, in the handler and the workflow. These depend on the bill's state, which annotations
    can't see: the currency matches the bill, no sub-minor precision, overflow-checked sums, the bill is still open,
    idempotency keys.
 3. **Storage: database constraints**, such as unique keys, as the last guard.
@@ -329,18 +370,18 @@ a service at the app root with the gateway manifest beside it; `encore.service.j
 encore.app.json                    # app manifest; proto import root third_party/proto
 encore.service.json                # the fees service: grpc spec, REST under /v1, worker "temporal"
 encore.gateway.json                # the "api" gateway
-fees.config.toml                   # default close grace period, Temporal address, task queue
+fees.config.toml                   # Temporal address and task queue, default grace period, limits, timeouts
 buf.yaml, buf.gen.yaml             # buf module at proto/, generating into gen/go
 cmd/
   server/main.go                   # API process: encore.Run
-  worker/main.go                   # Temporal worker (Encore worker)
+  worker/main.go                   # Temporal worker, run by Encore as the service's worker "temporal"
 internal/
-  config/
+  config/                          # the service config, read from fees.config.toml
   server/                          # one connect server: connecthttp + Vanguard, validation, health, reflection
-  handler/                         # Connect handlers: map workflow and storage errors to codes
-  service/                         # talks to the Temporal client and repository
+  handler/                         # the API: writes through the workflow client, reads from the repository, errors
+  payment/                         # fake payment provider: declines and outages chosen by customer ID
   money/                           # exact arithmetic on google.type.Money, currency table
-  workflow/                        # bill workflow, activities
+  workflow/                        # bill workflow, activities, the client the API calls it through
   repository/                      # the fees database, its queries and migrations/
 proto/fees/v1/                     # the public contract
 proto/fees/workflow/v1/            # workflow-only messages: limits, carried state, activity inputs; no service
@@ -352,7 +393,7 @@ docs/
 
 Code conventions:
 
-- **The protobuf messages are the domain types**, in handlers, service, workflow and storage alike. There is no
+- **The protobuf messages are the domain types**, in the handler, workflow and storage alike. There is no
   parallel set of Go structs to keep in step.
   - Workflow-only data lives in `fees.workflow.v1`, which defines no service and is never exposed by the gateway.
   - Temporal's default data converter stores proto messages as ProtoJSON, so workflow history stays readable (enum
@@ -398,5 +439,5 @@ visible. Every commit builds and passes lint and tests.
 4. `feat/money`: Money model, currency table, `google.type.Money` conversion, overflow-checked arithmetic, tests.
 5. `feat/bill-workflow`: workflow, Update, Signal, timer, activities, testsuite tests.
 6. `feat/bill-storage`: migrations, queries, record and finalise activities, tests.
-7. `feat/bill-api`: connect handlers, service, Vanguard REST, error mapping, tests.
+7. `feat/bill-api`: the API handler, workflow client, worker, config, fake payments, error mapping, tests.
 8. `docs/readme`: run and test guide, design rationale, Encore v1 vs v2, followed by an AI critical review pass.
