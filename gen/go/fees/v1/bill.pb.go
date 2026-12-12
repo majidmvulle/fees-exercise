@@ -447,7 +447,7 @@ var File_fees_v1_bill_proto protoreflect.FileDescriptor
 
 const file_fees_v1_bill_proto_rawDesc = "" +
 	"\n" +
-	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x1afees/v1/enum_options.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\xdd\x05\n" +
+	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x15fees/v1/options.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\xdd\x05\n" +
 	"\x04Bill\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vcustomer_id\x18\x02 \x01(\tR\n" +
@@ -541,7 +541,7 @@ func file_fees_v1_bill_proto_init() {
 	if File_fees_v1_bill_proto != nil {
 		return
 	}
-	file_fees_v1_enum_options_proto_init()
+	file_fees_v1_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

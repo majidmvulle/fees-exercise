@@ -26,8 +26,9 @@ service BillService {
     option (google.api.http) = {get: "/v1/bills/{bill_id}"};
   }
 
-  // GetCurrentBill returns the customer's open bill whose period contains the current time, so fee
-  // producers needn't track bill IDs. Fails with NOT_FOUND if there is none.
+  // GetCurrentBill returns the customer's open bill in a currency whose period contains the current time, so
+  // fee producers needn't track bill IDs. If periods overlap, the bill with the latest period start wins.
+  // Fails with NOT_FOUND if there is none.
   rpc GetCurrentBill(GetCurrentBillRequest) returns (GetCurrentBillResponse) {
     option (google.api.http) = {get: "/v1/customers/{customer_id}/bills:current"};
   }
@@ -114,10 +115,19 @@ message GetBillResponse {
   Bill bill = 1;
 }
 
-// GetCurrentBillRequest identifies a customer.
+// GetCurrentBillRequest identifies a customer and the currency of the bill wanted.
 message GetCurrentBillRequest {
   // customer_id is the customer whose open bill to return.
   string customer_id = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"];
+  // currency_code is the ISO 4217 currency of the bill to return. A customer can hold open bills in several
+  // currencies, and a fee can only go on a bill in its own.
+  string currency_code = 2 [(buf.validate.field).string = {
+    in: [
+      "GEL",
+      "USD",
+      "OMR"
+    ]
+  }];
 }
 
 // GetCurrentBillResponse returns a customer's open bill.
