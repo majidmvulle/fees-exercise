@@ -49,7 +49,7 @@ func TestNewMux_GetBillREST(t *testing.T) {
 
 	billService, srv := newTestServer(t)
 	billService.EXPECT().GetBill(gomock.Any(), protoEq(&feesv1.GetBillRequest{BillId: billID})).
-		Return(&feesv1.GetBillResponse{Bill: &feesv1.Bill{BillId: billID}}, nil)
+		Return(&feesv1.GetBillResponse{Bill: &feesv1.Bill{Id: billID}}, nil)
 
 	status, body := doREST(t, srv, http.MethodGet, "/v1/bills/"+billID, "")
 
@@ -230,7 +230,7 @@ func TestNewMux_ServesTheConnectProtocol(t *testing.T) {
 
 	billService, srv := newTestServer(t)
 	billService.EXPECT().GetBill(gomock.Any(), protoEq(&feesv1.GetBillRequest{BillId: billID})).
-		Return(&feesv1.GetBillResponse{Bill: &feesv1.Bill{BillId: billID}}, nil)
+		Return(&feesv1.GetBillResponse{Bill: &feesv1.Bill{Id: billID}}, nil)
 
 	client := feesv1connect.NewBillServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
 
@@ -239,7 +239,7 @@ func TestNewMux_ServesTheConnectProtocol(t *testing.T) {
 		t.Fatalf("GetBill: %v", err)
 	}
 
-	if got := res.GetBill().GetBillId(); got != billID {
+	if got := res.GetBill().GetId(); got != billID {
 		t.Errorf("bill ID = %q, want %q", got, billID)
 	}
 

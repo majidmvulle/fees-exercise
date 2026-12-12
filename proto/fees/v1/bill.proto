@@ -33,8 +33,8 @@ enum CloseReason {
 
 // Bill accrues one customer's fees for one billing period, in one currency.
 message Bill {
-  // bill_id is a UUIDv5 derived from customer_id and period_start_at.
-  string bill_id = 1;
+  // id is a UUIDv5 derived from customer_id and period_start_at.
+  string id = 1;
   // customer_id identifies the billed customer in the calling system.
   string customer_id = 2;
   // currency_code is the ISO 4217 code every line item on the bill must use: GEL, USD or OMR.
@@ -63,8 +63,8 @@ message Bill {
 
 // LineItem is one fee accrued on a bill.
 message LineItem {
-  // line_item_id is a UUIDv7 assigned when the line item is accepted.
-  string line_item_id = 1;
+  // id is a UUIDv7 assigned when the line item is accepted.
+  string id = 1;
   // bill_id is the bill the line item belongs to.
   string bill_id = 2;
   // idempotency_key is the caller's key for this fee; a retry with the same key returns this line item.

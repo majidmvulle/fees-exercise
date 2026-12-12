@@ -142,8 +142,8 @@ func (CloseReason) EnumDescriptor() ([]byte, []int) {
 // Bill accrues one customer's fees for one billing period, in one currency.
 type Bill struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// bill_id is a UUIDv5 derived from customer_id and period_start_at.
-	BillId string `protobuf:"bytes,1,opt,name=bill_id,json=billId,proto3" json:"bill_id,omitempty"`
+	// id is a UUIDv5 derived from customer_id and period_start_at.
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// customer_id identifies the billed customer in the calling system.
 	CustomerId string `protobuf:"bytes,2,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
 	// currency_code is the ISO 4217 code every line item on the bill must use: GEL, USD or OMR.
@@ -202,9 +202,9 @@ func (*Bill) Descriptor() ([]byte, []int) {
 	return file_fees_v1_bill_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *Bill) GetBillId() string {
+func (x *Bill) GetId() string {
 	if x != nil {
-		return x.BillId
+		return x.Id
 	}
 	return ""
 }
@@ -296,8 +296,8 @@ func (x *Bill) GetChargedAt() *timestamppb.Timestamp {
 // LineItem is one fee accrued on a bill.
 type LineItem struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// line_item_id is a UUIDv7 assigned when the line item is accepted.
-	LineItemId string `protobuf:"bytes,1,opt,name=line_item_id,json=lineItemId,proto3" json:"line_item_id,omitempty"`
+	// id is a UUIDv7 assigned when the line item is accepted.
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// bill_id is the bill the line item belongs to.
 	BillId string `protobuf:"bytes,2,opt,name=bill_id,json=billId,proto3" json:"bill_id,omitempty"`
 	// idempotency_key is the caller's key for this fee; a retry with the same key returns this line item.
@@ -342,9 +342,9 @@ func (*LineItem) Descriptor() ([]byte, []int) {
 	return file_fees_v1_bill_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *LineItem) GetLineItemId() string {
+func (x *LineItem) GetId() string {
 	if x != nil {
-		return x.LineItemId
+		return x.Id
 	}
 	return ""
 }
@@ -388,9 +388,9 @@ var File_fees_v1_bill_proto protoreflect.FileDescriptor
 
 const file_fees_v1_bill_proto_rawDesc = "" +
 	"\n" +
-	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\x99\x05\n" +
-	"\x04Bill\x12\x17\n" +
-	"\abill_id\x18\x01 \x01(\tR\x06billId\x12\x1f\n" +
+	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\x90\x05\n" +
+	"\x04Bill\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vcustomer_id\x18\x02 \x01(\tR\n" +
 	"customerId\x12#\n" +
 	"\rcurrency_code\x18\x03 \x01(\tR\fcurrencyCode\x12+\n" +
@@ -406,10 +406,9 @@ const file_fees_v1_bill_proto_rawDesc = "" +
 	"created_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x127\n" +
 	"\tclosed_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\bclosedAt\x129\n" +
 	"\n" +
-	"charged_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tchargedAt\"\xf7\x01\n" +
-	"\bLineItem\x12 \n" +
-	"\fline_item_id\x18\x01 \x01(\tR\n" +
-	"lineItemId\x12\x17\n" +
+	"charged_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tchargedAt\"\xe5\x01\n" +
+	"\bLineItem\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\abill_id\x18\x02 \x01(\tR\x06billId\x12'\n" +
 	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\x12 \n" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12*\n" +
