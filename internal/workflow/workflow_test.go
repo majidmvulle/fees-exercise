@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +193,43 @@ func TestBillWorkflow_RejectsInvalidLineItems(t *testing.T) {
 			bt.run()
 
 			assertRejected(t, outcome, tt.wantType)
+			bt.env.AssertNotCalled(t, "RecordLineItem", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestBillWorkflow_RejectsLineItemsPastTheSizeLimit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		maxBytes int64
+		text     string
+	}{
+		// Each item counts 512 bytes of overhead plus its text, so two pass 1,000.
+		{name: "bill is out of room", maxBytes: 1000, text: feeText},
+		// 100 control characters are 100 bytes of text but up to 600 once escaped in JSON: 530 for the earlier item
+		// plus 1,115 for this one passes 1,200, where the unescaped size (615) would fit.
+		{name: "escaped text counts at its escaped size", maxBytes: 1200, text: strings.Repeat("\x01", 100)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			bt := newBillTest(t)
+			bt.allowStorageAndCharge()
+			bt.input.Recorded = true
+			bt.input.Limits = &workflowv1.Limits{MaxLineItemsBytes: tt.maxBytes}
+			bt.input.LineItems = []*feesv1.LineItem{lineItem(t, "earlier", "Earlier fee", 1)}
+			bt.input.GetBill().LineItemCount = 1
+			bt.input.GetBill().Total = usdAmount(t, 1)
+
+			outcome := bt.addAt(time.Minute, "new", tt.text, &moneypb.Money{CurrencyCode: usd, Units: 1})
+			bt.signalCloseAt(time.Hour)
+			bt.run()
+
+			assertRejected(t, outcome, workflow.ErrorTypeTooManyLineItems)
 			bt.env.AssertNotCalled(t, "RecordLineItem", mock.Anything, mock.Anything)
 		})
 	}

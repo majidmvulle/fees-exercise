@@ -12,10 +12,13 @@ import "google/type/money.proto";
 // Limits bound one bill. They are fixed into the workflow's input when the bill is created, so a configuration change
 // never alters a bill already in flight.
 message Limits {
-  // max_line_items caps the line items on the bill, keeping its state within Temporal's payload limits.
+  // max_line_items caps the number of line items on the bill.
   int32 max_line_items = 1;
   // charge_retry_window is how long a failing charge is retried before the bill's charge is marked failed.
   google.protobuf.Duration charge_retry_window = 2;
+  // max_line_items_bytes caps an upper bound of the line items' encoded size, so the state carried through
+  // continue-as-new stays within Temporal's payload limit whatever text the items hold.
+  int64 max_line_items_bytes = 3;
 }
 
 // BillWorkflowInput starts the bill workflow. A new bill sets bill and limits; continue-as-new also carries the line
