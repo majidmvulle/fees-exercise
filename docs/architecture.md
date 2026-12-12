@@ -89,7 +89,9 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
 - **Precision:** an amount that is not a whole number of minor units is rejected with `INVALID_ARGUMENT`.
   - USD 0.005 and OMR 1.2345 are rejected; OMR 1.234 is accepted and stored as 1234 baisa.
   - Rounding is the caller's business decision, and our totals stay exact.
-- **Internal type:** `int64` minor units + currency, in the workflow and in Postgres (`BIGINT`).
+- **Arithmetic:** `google.type.Money` is the type everywhere, but it has no arithmetic. `internal/money` converts an
+  amount to `int64` minor units, adds with overflow checks and converts back. Postgres stores minor units (`BIGINT`)
+  plus the currency code.
   - `float` is rejected: binary rounding errors.
   - `string` decimal is exact but needs decoding everywhere and has no arithmetic.
   - Arbitrary precision is unnecessary: `int64` minor units hold about 92 quadrillion.
@@ -300,12 +302,13 @@ cmd/
 internal/
   config/
   server/                          # one connect server: connecthttp + Vanguard, validation, health, reflection
-  handler/                         # proto <-> models, no business logic
+  handler/                         # Connect handlers: map workflow and storage errors to codes
   service/                         # talks to the Temporal client and repository
-  models/                          # Money, Bill, LineItem, status
+  money/                           # exact arithmetic on google.type.Money, currency table
   workflow/                        # bill workflow, activities
   repository/                      # Postgres queries
-proto/fees/v1/                     # the contract
+proto/fees/v1/                     # the public contract
+proto/fees/workflow/v1/            # workflow-only messages: limits, carried state, activity inputs; no service
 gen/go/                            # generated protobuf + connect code
 third_party/proto/                 # googleapis + protovalidate files, exported by `make proto-deps`
 migrations/
@@ -314,8 +317,13 @@ docs/
 
 Code conventions:
 
-- Handlers convert proto to and from `internal/models`; services never see proto, so the domain doesn't depend on the
-  transport.
+- **The protobuf messages are the domain types**, in handlers, service, workflow and storage alike. There is no
+  parallel set of Go structs to keep in step.
+  - Workflow-only data lives in `fees.workflow.v1`, which defines no service and is never exposed by the gateway.
+  - Temporal's default data converter stores proto messages as ProtoJSON, so workflow history stays readable (enum
+    names, not numbers). Proto's field numbering is what lets that history survive later contract changes.
+  - Postgres stores enum values by name.
+  - The one helper layer is `internal/money`, because `google.type.Money` has no arithmetic.
 - Tests are `package x_test` and exercise the exported API only.
 - GoMock for collaborators. No test-only production code: tests fake the external boundary instead.
 - Declaration order in each file: constants, variables, interfaces and types, constructors, public functions and
