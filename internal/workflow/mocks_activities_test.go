@@ -13,9 +13,9 @@ import (
 	context "context"
 	reflect "reflect"
 
-	uuid "github.com/google/uuid"
-	models "github.com/majidmvulle/fees-exercise/internal/models"
+	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	gomock "go.uber.org/mock/gomock"
+	money "google.golang.org/genproto/googleapis/type/money"
 )
 
 // MockBillStore is a mock of BillStore interface.
@@ -43,7 +43,7 @@ func (m *MockBillStore) EXPECT() *MockBillStoreMockRecorder {
 }
 
 // FinaliseBill mocks base method.
-func (m *MockBillStore) FinaliseBill(ctx context.Context, bill models.Bill, lineItemIDs []uuid.UUID) error {
+func (m *MockBillStore) FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs []string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FinaliseBill", ctx, bill, lineItemIDs)
 	ret0, _ := ret[0].(error)
@@ -57,7 +57,7 @@ func (mr *MockBillStoreMockRecorder) FinaliseBill(ctx, bill, lineItemIDs any) *g
 }
 
 // InsertBill mocks base method.
-func (m *MockBillStore) InsertBill(ctx context.Context, bill models.Bill) error {
+func (m *MockBillStore) InsertBill(ctx context.Context, bill *feesv1.Bill) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "InsertBill", ctx, bill)
 	ret0, _ := ret[0].(error)
@@ -71,7 +71,7 @@ func (mr *MockBillStoreMockRecorder) InsertBill(ctx, bill any) *gomock.Call {
 }
 
 // RecordBillCharge mocks base method.
-func (m *MockBillStore) RecordBillCharge(ctx context.Context, bill models.Bill) error {
+func (m *MockBillStore) RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RecordBillCharge", ctx, bill)
 	ret0, _ := ret[0].(error)
@@ -85,7 +85,7 @@ func (mr *MockBillStoreMockRecorder) RecordBillCharge(ctx, bill any) *gomock.Cal
 }
 
 // RecordLineItem mocks base method.
-func (m *MockBillStore) RecordLineItem(ctx context.Context, item models.LineItem, total models.Money, lineItemCount int64) error {
+func (m *MockBillStore) RecordLineItem(ctx context.Context, item *feesv1.LineItem, total *money.Money, lineItemCount int64) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RecordLineItem", ctx, item, total, lineItemCount)
 	ret0, _ := ret[0].(error)
@@ -123,7 +123,7 @@ func (m *MockPaymentProvider) EXPECT() *MockPaymentProviderMockRecorder {
 }
 
 // Charge mocks base method.
-func (m *MockPaymentProvider) Charge(ctx context.Context, bill models.Bill) error {
+func (m *MockPaymentProvider) Charge(ctx context.Context, bill *feesv1.Bill) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Charge", ctx, bill)
 	ret0, _ := ret[0].(error)

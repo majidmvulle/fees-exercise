@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+	moneypb "google.golang.org/genproto/googleapis/type/money"
 
-	"github.com/majidmvulle/fees-exercise/internal/models"
+	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
+	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
 )
 
 //go:generate go tool mockgen -destination=mocks_activities_test.go -package=workflow_test . BillStore,PaymentProvider
@@ -36,20 +38,20 @@ var ErrPaymentDeclined = errors.New("payment declined")
 // retries activities, so each call can arrive more than once.
 type BillStore interface {
 	// InsertBill stores a newly opened bill.
-	InsertBill(ctx context.Context, bill models.Bill) error
+	InsertBill(ctx context.Context, bill *feesv1.Bill) error
 	// RecordLineItem stores the line item and sets the bill's total and line item count, in one transaction. It
 	// keeps the total from the highest count it has seen, so an older retry never overwrites a newer total.
-	RecordLineItem(ctx context.Context, item models.LineItem, total models.Money, lineItemCount int64) error
+	RecordLineItem(ctx context.Context, item *feesv1.LineItem, total *moneypb.Money, lineItemCount int64) error
 	// FinaliseBill stores the closed bill and deletes any stored line item whose ID is not in lineItemIDs.
-	FinaliseBill(ctx context.Context, bill models.Bill, lineItemIDs []uuid.UUID) error
+	FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs []string) error
 	// RecordBillCharge stores the bill's charge status and when the charge completed.
-	RecordBillCharge(ctx context.Context, bill models.Bill) error
+	RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error
 }
 
 // PaymentProvider charges a closed bill's total to the customer. Charge must be idempotent on the bill's ID, so a
 // retried charge never takes the money twice.
 type PaymentProvider interface {
-	Charge(ctx context.Context, bill models.Bill) error
+	Charge(ctx context.Context, bill *feesv1.Bill) error
 }
 
 // Activities are the bill workflow's side effects: storage writes and the charge.
@@ -58,37 +60,25 @@ type Activities struct {
 	payments PaymentProvider
 }
 
-// RecordLineItemInput is what RecordLineItem stores: the new line item and the bill totals that include it.
-type RecordLineItemInput struct {
-	LineItem      models.LineItem `json:"line_item"`
-	Total         models.Money    `json:"total"`
-	LineItemCount int64           `json:"line_item_count"`
-}
-
-// FinaliseBillInput is the closed bill and the IDs of every line item it holds.
-type FinaliseBillInput struct {
-	Bill        models.Bill `json:"bill"`
-	LineItemIDs []uuid.UUID `json:"line_item_ids"`
-}
-
 // NewActivities returns the bill workflow's activities, writing to store and charging through payments.
 func NewActivities(store BillStore, payments PaymentProvider) *Activities {
 	return &Activities{store: store, payments: payments}
 }
 
 // RecordBill stores a newly opened bill.
-func (a *Activities) RecordBill(ctx context.Context, bill models.Bill) error {
+func (a *Activities) RecordBill(ctx context.Context, bill *feesv1.Bill) error {
 	if err := a.store.InsertBill(ctx, bill); err != nil {
-		return fmt.Errorf("storing bill %s: %w", bill.ID, err)
+		return fmt.Errorf("storing bill %s: %w", bill.GetId(), err)
 	}
 
 	return nil
 }
 
 // RecordLineItem stores a line item together with the bill totals that include it.
-func (a *Activities) RecordLineItem(ctx context.Context, input RecordLineItemInput) error {
-	if err := a.store.RecordLineItem(ctx, input.LineItem, input.Total, input.LineItemCount); err != nil {
-		return fmt.Errorf("storing line item %s: %w", input.LineItem.ID, err)
+func (a *Activities) RecordLineItem(ctx context.Context, input *workflowv1.RecordLineItemInput) error {
+	err := a.store.RecordLineItem(ctx, input.GetLineItem(), input.GetTotal(), input.GetLineItemCount())
+	if err != nil {
+		return fmt.Errorf("storing line item %s: %w", input.GetLineItem().GetId(), err)
 	}
 
 	return nil
@@ -96,40 +86,40 @@ func (a *Activities) RecordLineItem(ctx context.Context, input RecordLineItemInp
 
 // FinaliseBill stores the closed bill as the workflow holds it, dropping stored line items the workflow never
 // accepted.
-func (a *Activities) FinaliseBill(ctx context.Context, input FinaliseBillInput) error {
-	if err := a.store.FinaliseBill(ctx, input.Bill, input.LineItemIDs); err != nil {
-		return fmt.Errorf("finalising bill %s: %w", input.Bill.ID, err)
+func (a *Activities) FinaliseBill(ctx context.Context, input *workflowv1.FinaliseBillInput) error {
+	if err := a.store.FinaliseBill(ctx, input.GetBill(), input.GetLineItemIds()); err != nil {
+		return fmt.Errorf("finalising bill %s: %w", input.GetBill().GetId(), err)
 	}
 
 	return nil
 }
 
 // ChargeBill charges the bill's total. A declined payment fails at once instead of being retried.
-func (a *Activities) ChargeBill(ctx context.Context, bill models.Bill) error {
+func (a *Activities) ChargeBill(ctx context.Context, bill *feesv1.Bill) error {
 	err := a.payments.Charge(ctx, bill)
 	if errors.Is(err, ErrPaymentDeclined) {
 		return temporal.NewNonRetryableApplicationError("payment declined", ErrorTypePaymentDeclined, err)
 	}
 
 	if err != nil {
-		return fmt.Errorf("charging bill %s: %w", bill.ID, err)
+		return fmt.Errorf("charging bill %s: %w", bill.GetId(), err)
 	}
 
 	return nil
 }
 
 // RecordBillCharge stores the outcome of the bill's charge.
-func (a *Activities) RecordBillCharge(ctx context.Context, bill models.Bill) error {
+func (a *Activities) RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error {
 	if err := a.store.RecordBillCharge(ctx, bill); err != nil {
-		return fmt.Errorf("storing charge for bill %s: %w", bill.ID, err)
+		return fmt.Errorf("storing charge for bill %s: %w", bill.GetId(), err)
 	}
 
 	return nil
 }
 
 // storageActivityOptions are for writes a caller is waiting on: retried briefly, then reported as unavailable.
-func storageActivityOptions() ActivityOptions {
-	return ActivityOptions{
+func storageActivityOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
 		StartToCloseTimeout: storageAttemptTimeout,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    storageFirstRetry,
@@ -140,8 +130,8 @@ func storageActivityOptions() ActivityOptions {
 }
 
 // durableActivityOptions are for writes no caller is waiting on: retried until they succeed.
-func durableActivityOptions() ActivityOptions {
-	return ActivityOptions{
+func durableActivityOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
 		StartToCloseTimeout: durableAttemptTimeout,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    durableFirstRetry,
@@ -152,8 +142,8 @@ func durableActivityOptions() ActivityOptions {
 }
 
 // chargeActivityOptions retry the charge with backoff until window has passed.
-func chargeActivityOptions(window time.Duration) ActivityOptions {
-	return ActivityOptions{
+func chargeActivityOptions(window time.Duration) workflow.ActivityOptions {
+	return workflow.ActivityOptions{
 		StartToCloseTimeout:    chargeAttemptTimeout,
 		ScheduleToCloseTimeout: window,
 		RetryPolicy: &temporal.RetryPolicy{

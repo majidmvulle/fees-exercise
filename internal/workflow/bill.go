@@ -1,14 +1,15 @@
 // Package workflow holds the bill workflow: one Temporal workflow per bill, which accepts line items while the bill
-// is open, closes it on request or when its period and grace period have passed, and charges the total.
+// is open, closes it on request or when its period and grace period have passed, and charges the total. Its inputs,
+// results and state are the fees.v1 and fees.workflow.v1 protobuf messages.
 package workflow
 
 import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.temporal.io/sdk/workflow"
+	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/majidmvulle/fees-exercise/internal/models"
+	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
 )
 
 // Names the API uses to reach the workflow.
@@ -38,68 +39,44 @@ const (
 	ErrorTypePaymentDeclined = "PaymentDeclined"
 )
 
-// Limit defaults, used when a BillInput leaves them zero.
+// Limit defaults, used when a workflow input leaves a limit unset.
 const (
 	DefaultMaxLineItems      = 5000
 	DefaultChargeRetryWindow = 2 * time.Minute
 )
 
-// ActivityOptions configures how the workflow runs an activity.
-type ActivityOptions = workflow.ActivityOptions
+// billIDNamespace scopes the UUIDv5 bill IDs to this service, so the same customer and period hash to an ID that no
+// other system derives. Changing it would re-key every bill.
+var billIDNamespace = uuid.MustParse("6f1c6e0e-5b7e-4c55-9a43-6d0f4d2c8a91")
 
-// Limits bound one bill. They are fixed into the workflow's input when the bill is created, so a configuration
-// change never alters a bill already in flight.
-type Limits struct {
-	// MaxLineItems caps the line items on the bill, keeping its state within Temporal's payload limits.
-	MaxLineItems int `json:"max_line_items"`
-	// ChargeRetryWindow is how long a failing charge is retried before the bill is marked FAILED.
-	ChargeRetryWindow time.Duration `json:"charge_retry_window"`
-}
+// BillID returns the ID of a customer's bill for the period starting at periodStart. It is a UUIDv5, so the same
+// customer and period always give the same ID: a bill can be addressed without a lookup, and creating it twice is
+// detectable.
+func BillID(customerID string, periodStart time.Time) string {
+	name := customerID + "\x00" + periodStart.UTC().Format(time.RFC3339Nano)
 
-// BillInput starts the workflow. A new bill sets Bill and Limits; continue-as-new also carries the line items and
-// whether the bill has been stored.
-type BillInput struct {
-	Bill      models.Bill       `json:"bill"`
-	Limits    Limits            `json:"limits"`
-	LineItems []models.LineItem `json:"line_items"`
-	Recorded  bool              `json:"recorded"`
-}
-
-// InitialiseResult is the bill after Initialise. Created is false when the bill had already been stored by an
-// earlier Initialise, which tells the API this CreateBill found an existing bill.
-type InitialiseResult struct {
-	Bill    models.Bill `json:"bill"`
-	Created bool        `json:"created"`
-}
-
-// AddLineItemRequest is a fee to add to the bill. Repeating a request with the same IdempotencyKey returns the
-// original line item instead of adding another.
-type AddLineItemRequest struct {
-	IdempotencyKey string       `json:"idempotency_key"`
-	Description    string       `json:"description"`
-	Amount         models.Money `json:"amount"`
-}
-
-// AddLineItemResult is the accepted line item and the bill that now includes it.
-type AddLineItemResult struct {
-	LineItem models.LineItem `json:"line_item"`
-	Bill     models.Bill     `json:"bill"`
+	return uuid.NewSHA1(billIDNamespace, []byte(name)).String()
 }
 
 // WorkflowID returns the ID of the workflow that owns the bill.
-func WorkflowID(billID uuid.UUID) string {
-	return "bill-" + billID.String()
+func WorkflowID(billID string) string {
+	return "bill-" + billID
 }
 
-// withDefaults returns the limits with each zero value replaced by its default.
-func (l Limits) withDefaults() Limits {
-	if l.MaxLineItems <= 0 {
-		l.MaxLineItems = DefaultMaxLineItems
+// limitsWithDefaults returns the limits with each unset value replaced by its default.
+func limitsWithDefaults(limits *workflowv1.Limits) *workflowv1.Limits {
+	withDefaults := &workflowv1.Limits{
+		MaxLineItems:      limits.GetMaxLineItems(),
+		ChargeRetryWindow: limits.GetChargeRetryWindow(),
 	}
 
-	if l.ChargeRetryWindow <= 0 {
-		l.ChargeRetryWindow = DefaultChargeRetryWindow
+	if withDefaults.GetMaxLineItems() <= 0 {
+		withDefaults.MaxLineItems = DefaultMaxLineItems
 	}
 
-	return l
+	if withDefaults.GetChargeRetryWindow().AsDuration() <= 0 {
+		withDefaults.ChargeRetryWindow = durationpb.New(DefaultChargeRetryWindow)
+	}
+
+	return withDefaults
 }

@@ -1,4 +1,4 @@
-package models_test
+package money_test
 
 import (
 	"maps"
@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
-	"github.com/majidmvulle/fees-exercise/internal/models"
+	"github.com/majidmvulle/fees-exercise/internal/money"
 )
 
 // TestSupportedCurrencies_MatchTheContract fails when a currency is added to or removed from the protos' validation
@@ -19,8 +19,8 @@ import (
 func TestSupportedCurrencies_MatchTheContract(t *testing.T) {
 	t.Parallel()
 
-	want := make([]string, 0, len(models.SupportedCurrencies()))
-	for _, currency := range models.SupportedCurrencies() {
+	want := make([]string, 0, len(money.SupportedCurrencies()))
+	for _, currency := range money.SupportedCurrencies() {
 		want = append(want, currency.String())
 	}
 

@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -12,8 +13,13 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	sdkworkflow "go.temporal.io/sdk/workflow"
+	moneypb "google.golang.org/genproto/googleapis/type/money"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/majidmvulle/fees-exercise/internal/models"
+	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
+	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
+	"github.com/majidmvulle/fees-exercise/internal/money"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
 )
 
@@ -21,6 +27,7 @@ const (
 	customerID  = "cust_42"
 	gracePeriod = 24 * time.Hour
 	feeText     = "fee"
+	usd         = "USD"
 )
 
 var (
@@ -34,8 +41,8 @@ type billTest struct {
 	t          *testing.T
 	env        *testsuite.TestWorkflowEnvironment
 	activities *workflow.Activities
-	input      workflow.BillInput
-	finalised  *workflow.FinaliseBillInput
+	input      *workflowv1.BillWorkflowInput
+	finalised  *workflowv1.FinaliseBillInput
 }
 
 // updateOutcome is what happened to one Update.
@@ -53,8 +60,8 @@ func TestBillWorkflow_ClosesOnSignalAndChargesTheTotal(t *testing.T) {
 	bt.allowStorageAndCharge()
 
 	initialise := bt.updateAt(time.Minute, workflow.UpdateInitialise, "init")
-	first := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usd(t, 1500))
-	second := bt.addAt(3*time.Minute, "fee-2", "FX markup", usd(t, 250))
+	first := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
+	second := bt.addAt(3*time.Minute, "fee-2", "FX markup", usdAmount(t, 250))
 	bt.signalCloseAt(time.Hour)
 
 	bill := bt.run()
@@ -63,25 +70,25 @@ func TestBillWorkflow_ClosesOnSignalAndChargesTheTotal(t *testing.T) {
 	assertCompleted(t, first)
 	assertCompleted(t, second)
 
-	if !resultOf[workflow.InitialiseResult](t, initialise).Created {
-		t.Error("first Initialise reported Created = false, want true")
+	if !resultOf[*workflowv1.InitialiseResult](t, initialise).GetCreated() {
+		t.Error("first Initialise reported created = false, want true")
 	}
 
-	assertMoney(t, bill.Total, 1750)
-	assertBillClosed(t, bill, models.CloseReasonRequested, models.ChargeStatusSucceeded)
+	assertTotal(t, bill.GetTotal(), 1750)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
 
-	if bill.LineItemCount != 2 {
-		t.Errorf("LineItemCount = %d, want 2", bill.LineItemCount)
+	if bill.GetLineItemCount() != 2 {
+		t.Errorf("line_item_count = %d, want 2", bill.GetLineItemCount())
 	}
 
-	if want := startTime.Add(time.Hour); !bill.ClosedAt.Equal(want) {
-		t.Errorf("ClosedAt = %s, want %s", bill.ClosedAt, want)
+	if want := startTime.Add(time.Hour); !bill.GetClosedAt().AsTime().Equal(want) {
+		t.Errorf("closed_at = %s, want %s", bill.GetClosedAt().AsTime(), want)
 	}
 
 	finalised := bt.lastFinaliseInput()
-	if len(finalised.LineItemIDs) != 2 || finalised.Bill.Status != models.BillStatusClosed {
+	if len(finalised.GetLineItemIds()) != 2 || finalised.GetBill().GetStatus() != feesv1.BillStatus_BILL_STATUS_CLOSED {
 		t.Errorf("FinaliseBill got %d line items and status %s, want 2 and CLOSED",
-			len(finalised.LineItemIDs), finalised.Bill.Status)
+			len(finalised.GetLineItemIds()), finalised.GetBill().GetStatus())
 	}
 }
 
@@ -94,10 +101,10 @@ func TestBillWorkflow_ClosesWhenThePeriodAndGraceHavePassed(t *testing.T) {
 
 	bill := bt.run()
 
-	assertBillClosed(t, bill, models.CloseReasonPeriodEnded, models.ChargeStatusSucceeded)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_PERIOD_ENDED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
 
-	if want := periodEnd.Add(gracePeriod); !bill.ClosedAt.Equal(want) {
-		t.Errorf("ClosedAt = %s, want %s", bill.ClosedAt, want)
+	if want := periodEnd.Add(gracePeriod); !bill.GetClosedAt().AsTime().Equal(want) {
+		t.Errorf("closed_at = %s, want %s", bill.GetClosedAt().AsTime(), want)
 	}
 }
 
@@ -106,11 +113,11 @@ func TestBillWorkflow_ClosesAtOnceWhenTheCloseTimeHasAlreadyPassed(t *testing.T)
 
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Bill.PeriodEnd = startTime.Add(-48 * time.Hour)
+	bt.input.GetBill().PeriodEndAt = timestamppb.New(startTime.Add(-48 * time.Hour))
 
 	bill := bt.run()
 
-	assertBillClosed(t, bill, models.CloseReasonPeriodEnded, models.ChargeStatusSucceeded)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_PERIOD_ENDED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
 	bt.env.AssertNumberOfCalls(t, "RecordBill", 1)
 }
 
@@ -129,8 +136,8 @@ func TestBillWorkflow_InitialiseStoresTheBillOnce(t *testing.T) {
 	assertCompleted(t, first)
 	assertCompleted(t, second)
 
-	if resultOf[workflow.InitialiseResult](t, second).Created {
-		t.Error("second Initialise reported Created = true, want false")
+	if resultOf[*workflowv1.InitialiseResult](t, second).GetCreated() {
+		t.Error("second Initialise reported created = true, want false")
 	}
 
 	bt.env.AssertNumberOfCalls(t, "RecordBill", 1)
@@ -140,32 +147,27 @@ func TestBillWorkflow_RejectsInvalidLineItems(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		limits   workflow.Limits
-		total    int64
-		request  workflow.AddLineItemRequest
-		wantType string
+		name       string
+		maxItems   int32
+		totalMinor int64
+		amount     *moneypb.Money
+		wantType   string
 	}{
 		{
-			name:     "wrong currency",
-			request:  workflow.AddLineItemRequest{IdempotencyKey: "k", Description: feeText, Amount: gel(t, 100)},
+			name: "wrong currency", amount: &moneypb.Money{CurrencyCode: "GEL", Units: 1},
+			wantType: workflow.ErrorTypeInvalidLineItem,
+		},
+		{name: "zero amount", amount: &moneypb.Money{CurrencyCode: usd}, wantType: workflow.ErrorTypeInvalidLineItem},
+		{
+			name: "half a cent", amount: &moneypb.Money{CurrencyCode: usd, Nanos: 5_000_000},
 			wantType: workflow.ErrorTypeInvalidLineItem,
 		},
 		{
-			name:     "zero amount",
-			request:  workflow.AddLineItemRequest{IdempotencyKey: "k", Description: feeText, Amount: usd(t, 0)},
+			name: "total would overflow", totalMinor: math.MaxInt64, amount: &moneypb.Money{CurrencyCode: usd, Units: 1},
 			wantType: workflow.ErrorTypeInvalidLineItem,
 		},
 		{
-			name:     "total would overflow",
-			total:    1<<63 - 1,
-			request:  workflow.AddLineItemRequest{IdempotencyKey: "k", Description: feeText, Amount: usd(t, 1)},
-			wantType: workflow.ErrorTypeInvalidLineItem,
-		},
-		{
-			name:     "bill is full",
-			limits:   workflow.Limits{MaxLineItems: 1},
-			request:  workflow.AddLineItemRequest{IdempotencyKey: "k2", Description: feeText, Amount: usd(t, 1)},
+			name: "bill is full", maxItems: 1, amount: &moneypb.Money{CurrencyCode: usd, Units: 1},
 			wantType: workflow.ErrorTypeTooManyLineItems,
 		},
 	}
@@ -176,16 +178,16 @@ func TestBillWorkflow_RejectsInvalidLineItems(t *testing.T) {
 
 			bt := newBillTest(t)
 			bt.allowStorageAndCharge()
-			bt.input.Limits = tt.limits
 			bt.input.Recorded = true
-			bt.input.Bill.Total = usd(t, tt.total)
+			bt.input.GetBill().Total = usdAmount(t, tt.totalMinor)
 
-			if tt.limits.MaxLineItems == 1 {
-				bt.input.LineItems = []models.LineItem{lineItem(t, "k1", "earlier", 1)}
-				bt.input.Bill.LineItemCount = 1
+			if tt.maxItems > 0 {
+				bt.input.Limits = &workflowv1.Limits{MaxLineItems: tt.maxItems}
+				bt.input.LineItems = []*feesv1.LineItem{lineItem(t, "earlier", "Earlier fee", 1)}
+				bt.input.GetBill().LineItemCount = 1
 			}
 
-			outcome := bt.updateAt(time.Minute, workflow.UpdateAddLineItem, "add", tt.request)
+			outcome := bt.addAt(time.Minute, "new", feeText, tt.amount)
 			bt.signalCloseAt(time.Hour)
 			bt.run()
 
@@ -201,7 +203,7 @@ func TestBillWorkflow_RejectsLineItemsBeforeTheBillIsStored(t *testing.T) {
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
 
-	outcome := bt.addAt(time.Minute, "fee-1", "Wire fee", usd(t, 100))
+	outcome := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 100))
 	bt.signalCloseAt(time.Hour)
 	bt.run()
 
@@ -217,14 +219,14 @@ func TestBillWorkflow_RejectsLineItemsOnceClosing(t *testing.T) {
 	bt.input.Recorded = true
 
 	bt.signalCloseAt(time.Minute)
-	outcome := bt.addAt(10*time.Minute, "late-fee", "Late fee", usd(t, 100))
+	outcome := bt.addAt(10*time.Minute, "late-fee", "Late fee", usdAmount(t, 100))
 
 	bill := bt.run()
 
 	assertRejected(t, outcome, workflow.ErrorTypeBillClosed)
 
-	if bill.LineItemCount != 0 {
-		t.Errorf("LineItemCount = %d, want 0", bill.LineItemCount)
+	if bill.GetLineItemCount() != 0 {
+		t.Errorf("line_item_count = %d, want 0", bill.GetLineItemCount())
 	}
 }
 
@@ -235,8 +237,8 @@ func TestBillWorkflow_RepeatedKeyReturnsTheOriginalLineItem(t *testing.T) {
 	bt.allowStorageAndCharge()
 	bt.input.Recorded = true
 
-	first := bt.addAt(time.Minute, "fee-1", "Wire fee", usd(t, 1500))
-	retry := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usd(t, 1500))
+	first := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
+	retry := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
 	bt.signalCloseAt(time.Hour)
 
 	bill := bt.run()
@@ -244,12 +246,12 @@ func TestBillWorkflow_RepeatedKeyReturnsTheOriginalLineItem(t *testing.T) {
 	assertCompleted(t, first)
 	assertCompleted(t, retry)
 
-	original := resultOf[workflow.AddLineItemResult](t, first).LineItem
-	if repeated := resultOf[workflow.AddLineItemResult](t, retry).LineItem; repeated.ID != original.ID {
-		t.Errorf("retry returned line item %s, want the original %s", repeated.ID, original.ID)
+	original := resultOf[*feesv1.AddLineItemResponse](t, first).GetLineItem()
+	if repeated := resultOf[*feesv1.AddLineItemResponse](t, retry).GetLineItem(); repeated.GetId() != original.GetId() {
+		t.Errorf("retry returned line item %s, want the original %s", repeated.GetId(), original.GetId())
 	}
 
-	assertMoney(t, bill.Total, 1500)
+	assertTotal(t, bill.GetTotal(), 1500)
 	bt.env.AssertNumberOfCalls(t, "RecordLineItem", 1)
 }
 
@@ -260,14 +262,14 @@ func TestBillWorkflow_RejectsAKeyReusedForADifferentLineItem(t *testing.T) {
 	bt.allowStorageAndCharge()
 	bt.input.Recorded = true
 
-	bt.addAt(time.Minute, "fee-1", "Wire fee", usd(t, 1500))
-	reused := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usd(t, 9999))
+	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
+	reused := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usdAmount(t, 9999))
 	bt.signalCloseAt(time.Hour)
 
 	bill := bt.run()
 
 	assertRejected(t, reused, workflow.ErrorTypeIdempotencyKeyReused)
-	assertMoney(t, bill.Total, 1500)
+	assertTotal(t, bill.GetTotal(), 1500)
 }
 
 func TestBillWorkflow_FailedStorageLeavesTheBillUnchanged(t *testing.T) {
@@ -279,8 +281,8 @@ func TestBillWorkflow_FailedStorageLeavesTheBillUnchanged(t *testing.T) {
 	bt.env.OnActivity(bt.activities.RecordLineItem, mock.Anything, mock.Anything).Return(errDatabase).Times(3)
 	bt.allowStorageAndCharge()
 
-	failed := bt.addAt(time.Minute, "fee-1", "Wire fee", usd(t, 1500))
-	retried := bt.addAt(time.Hour, "fee-1", "Wire fee", usd(t, 1500))
+	failed := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
+	retried := bt.addAt(time.Hour, "fee-1", "Wire fee", usdAmount(t, 1500))
 	bt.signalCloseAt(2 * time.Hour)
 
 	bill := bt.run()
@@ -290,10 +292,10 @@ func TestBillWorkflow_FailedStorageLeavesTheBillUnchanged(t *testing.T) {
 	}
 
 	assertCompleted(t, retried)
-	assertMoney(t, bill.Total, 1500)
+	assertTotal(t, bill.GetTotal(), 1500)
 
-	if bill.LineItemCount != 1 {
-		t.Errorf("LineItemCount = %d, want 1", bill.LineItemCount)
+	if bill.GetLineItemCount() != 1 {
+		t.Errorf("line_item_count = %d, want 1", bill.GetLineItemCount())
 	}
 }
 
@@ -310,8 +312,27 @@ func TestBillWorkflow_MarksADeclinedChargeFailed(t *testing.T) {
 
 	bill := bt.run()
 
-	assertBillClosed(t, bill, models.CloseReasonRequested, models.ChargeStatusFailed)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_FAILED)
 	bt.env.AssertNumberOfCalls(t, "ChargeBill", 1)
+}
+
+func TestBillWorkflow_GivesUpOnTheChargeAfterTheRetryWindow(t *testing.T) {
+	t.Parallel()
+
+	bt := newBillTest(t)
+	bt.allowStorage()
+	bt.input.Recorded = true
+	bt.input.Limits = &workflowv1.Limits{ChargeRetryWindow: durationpb.New(30 * time.Second)}
+	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).Return(errors.New("provider down"))
+	bt.signalCloseAt(time.Minute)
+
+	bill := bt.run()
+
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_FAILED)
+
+	if elapsed := bill.GetChargeCompletedAt().AsTime().Sub(bill.GetClosedAt().AsTime()); elapsed > time.Minute {
+		t.Errorf("charge gave up %s after closing, want within the 30s window", elapsed)
+	}
 }
 
 func TestBillWorkflow_ResumesStateCarriedByContinueAsNew(t *testing.T) {
@@ -320,21 +341,22 @@ func TestBillWorkflow_ResumesStateCarriedByContinueAsNew(t *testing.T) {
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
 	bt.input.Recorded = true
-	bt.input.LineItems = []models.LineItem{lineItem(t, "fee-1", "Wire fee", 1500)}
-	bt.input.Bill.Total = usd(t, 1500)
-	bt.input.Bill.LineItemCount = 1
+	bt.input.LineItems = []*feesv1.LineItem{lineItem(t, "fee-1", "Wire fee", 1500)}
+	bt.input.GetBill().Total = usdAmount(t, 1500)
+	bt.input.GetBill().LineItemCount = 1
 
-	retry := bt.addAt(time.Minute, "fee-1", "Wire fee", usd(t, 1500))
-	next := bt.addAt(2*time.Minute, "fee-2", "FX markup", usd(t, 250))
+	retry := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
+	next := bt.addAt(2*time.Minute, "fee-2", "FX markup", usdAmount(t, 250))
 	bt.signalCloseAt(time.Hour)
 
 	bill := bt.run()
 
 	assertCompleted(t, retry)
 	assertCompleted(t, next)
-	assertMoney(t, bill.Total, 1750)
+	assertTotal(t, bill.GetTotal(), 1750)
 
-	if ids := bt.lastFinaliseInput().LineItemIDs; len(ids) != 2 || ids[0] != bt.input.LineItems[0].ID {
+	ids := bt.lastFinaliseInput().GetLineItemIds()
+	if len(ids) != 2 || ids[0] != bt.input.GetLineItems()[0].GetId() {
 		t.Errorf("FinaliseBill line items = %v, want the carried item first, then the new one", ids)
 	}
 
@@ -348,7 +370,7 @@ func TestBillWorkflow_ContinuesAsNewWithItsStateWhenSuggested(t *testing.T) {
 	bt.allowStorageAndCharge()
 	bt.input.Recorded = true
 
-	bt.addAt(time.Minute, "fee-1", "Wire fee", usd(t, 1500))
+	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
 	bt.env.RegisterDelayedCallback(func() { bt.env.SetContinueAsNewSuggested(true) }, 2*time.Minute)
 
 	bt.env.ExecuteWorkflow(workflow.BillWorkflow, bt.input)
@@ -358,20 +380,21 @@ func TestBillWorkflow_ContinuesAsNewWithItsStateWhenSuggested(t *testing.T) {
 		t.Fatalf("workflow error = %v, want continue-as-new", err)
 	}
 
-	var next workflow.BillInput
+	var next workflowv1.BillWorkflowInput
 	if err := converter.GetDefaultDataConverter().FromPayloads(continued.Input, &next); err != nil {
 		t.Fatalf("decoding the next run's input: %v", err)
 	}
 
-	if !next.Recorded || len(next.LineItems) != 1 || next.LineItems[0].IdempotencyKey != "fee-1" {
+	items := next.GetLineItems()
+	if !next.GetRecorded() || len(items) != 1 || items[0].GetIdempotencyKey() != "fee-1" {
 		t.Errorf("next run's input = recorded %t with %d line items, want recorded with fee-1",
-			next.Recorded, len(next.LineItems))
+			next.GetRecorded(), len(items))
 	}
 
-	assertMoney(t, next.Bill.Total, 1500)
+	assertTotal(t, next.GetBill().GetTotal(), 1500)
 
-	if next.Limits.MaxLineItems != workflow.DefaultMaxLineItems {
-		t.Errorf("next run's MaxLineItems = %d, want the default %d", next.Limits.MaxLineItems,
+	if next.GetLimits().GetMaxLineItems() != workflow.DefaultMaxLineItems {
+		t.Errorf("next run's max_line_items = %d, want the default %d", next.GetLimits().GetMaxLineItems(),
 			workflow.DefaultMaxLineItems)
 	}
 }
@@ -382,9 +405,9 @@ func TestBillWorkflow_QueryReturnsTheBill(t *testing.T) {
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
 	bt.input.Recorded = true
-	bt.addAt(time.Minute, "fee-1", "Wire fee", usd(t, 1500))
+	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
 
-	var queried models.Bill
+	var queried feesv1.Bill
 
 	bt.env.RegisterDelayedCallback(func() {
 		encoded, err := bt.env.QueryWorkflow(workflow.QueryBill)
@@ -402,11 +425,11 @@ func TestBillWorkflow_QueryReturnsTheBill(t *testing.T) {
 
 	bt.run()
 
-	if queried.Status != models.BillStatusOpen || queried.LineItemCount != 1 {
-		t.Errorf("queried bill = %s with %d line items, want OPEN with 1", queried.Status, queried.LineItemCount)
+	if queried.GetStatus() != feesv1.BillStatus_BILL_STATUS_OPEN || queried.GetLineItemCount() != 1 {
+		t.Errorf("queried bill = %s with %d line items, want OPEN with 1", queried.GetStatus(), queried.GetLineItemCount())
 	}
 
-	assertMoney(t, queried.Total, 1500)
+	assertTotal(t, queried.GetTotal(), 1500)
 }
 
 func newBillTest(t *testing.T) *billTest {
@@ -420,35 +443,38 @@ func newBillTest(t *testing.T) *billTest {
 	activities := workflow.NewActivities(nil, nil)
 	env.RegisterActivity(activities)
 
-	periodStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-
 	return &billTest{
 		t:          t,
 		env:        env,
 		activities: activities,
-		input: workflow.BillInput{
-			Bill: models.Bill{
-				ID:               models.BillID(customerID, periodStart),
-				CustomerID:       customerID,
-				Currency:         models.CurrencyUSD,
-				Status:           models.BillStatusOpen,
-				PeriodStart:      periodStart,
-				PeriodEnd:        periodEnd,
-				CloseGracePeriod: gracePeriod,
-				Total:            usd(t, 0),
-				CreatedAt:        startTime,
-			},
-		},
+		input:      &workflowv1.BillWorkflowInput{Bill: newBill(t)},
 	}
 }
 
-// allowStorage lets every storage activity succeed.
+// newBill returns an open USD bill for December 2026 with nothing on it yet.
+func newBill(t *testing.T) *feesv1.Bill {
+	t.Helper()
+
+	return &feesv1.Bill{
+		Id:               workflow.BillID(customerID, startTime),
+		CustomerId:       customerID,
+		CurrencyCode:     usd,
+		Status:           feesv1.BillStatus_BILL_STATUS_OPEN,
+		PeriodStartAt:    timestamppb.New(startTime),
+		PeriodEndAt:      timestamppb.New(periodEnd),
+		CloseGracePeriod: durationpb.New(gracePeriod),
+		Total:            usdAmount(t, 0),
+		CreatedAt:        timestamppb.New(startTime),
+	}
+}
+
+// allowStorage lets every storage activity succeed, remembering what FinaliseBill was given.
 func (bt *billTest) allowStorage() {
 	bt.env.OnActivity(bt.activities.RecordBill, mock.Anything, mock.Anything).Return(nil)
 	bt.env.OnActivity(bt.activities.RecordLineItem, mock.Anything, mock.Anything).Return(nil)
 	bt.env.OnActivity(bt.activities.FinaliseBill, mock.Anything, mock.Anything).Return(
-		func(_ context.Context, input workflow.FinaliseBillInput) error {
-			bt.finalised = &input
+		func(_ context.Context, input *workflowv1.FinaliseBillInput) error {
+			bt.finalised = input
 
 			return nil
 		})
@@ -478,9 +504,14 @@ func (bt *billTest) updateAt(delay time.Duration, name, updateID string, args ..
 	return outcome
 }
 
-// addAt sends an AddLineItem Update after delay, with the idempotency key as its Update ID like the API does.
-func (bt *billTest) addAt(delay time.Duration, key, description string, amount models.Money) *updateOutcome {
-	request := workflow.AddLineItemRequest{IdempotencyKey: key, Description: description, Amount: amount}
+// addAt sends an AddLineItem Update after delay.
+func (bt *billTest) addAt(delay time.Duration, key, description string, amount *moneypb.Money) *updateOutcome {
+	request := &feesv1.AddLineItemRequest{
+		BillId:         bt.input.GetBill().GetId(),
+		IdempotencyKey: key,
+		Description:    description,
+		Amount:         amount,
+	}
 
 	return bt.updateAt(delay, workflow.UpdateAddLineItem, key+"@"+delay.String(), request)
 }
@@ -491,7 +522,7 @@ func (bt *billTest) signalCloseAt(delay time.Duration) {
 }
 
 // run executes the workflow to completion and returns the final bill.
-func (bt *billTest) run() models.Bill {
+func (bt *billTest) run() *feesv1.Bill {
 	bt.t.Helper()
 
 	bt.env.ExecuteWorkflow(workflow.BillWorkflow, bt.input)
@@ -504,58 +535,46 @@ func (bt *billTest) run() models.Bill {
 		bt.t.Fatalf("workflow failed: %v", err)
 	}
 
-	var bill models.Bill
+	var bill feesv1.Bill
 	if err := bt.env.GetWorkflowResult(&bill); err != nil {
 		bt.t.Fatalf("decoding workflow result: %v", err)
 	}
 
-	return bill
+	return &bill
 }
 
 // lastFinaliseInput returns what the workflow passed to FinaliseBill.
-func (bt *billTest) lastFinaliseInput() workflow.FinaliseBillInput {
+func (bt *billTest) lastFinaliseInput() *workflowv1.FinaliseBillInput {
 	bt.t.Helper()
 
 	if bt.finalised == nil {
 		bt.t.Fatal("FinaliseBill was not called")
 	}
 
-	return *bt.finalised
+	return bt.finalised
 }
 
-func usd(t *testing.T, minorUnits int64) models.Money {
+func usdAmount(t *testing.T, minorUnits int64) *moneypb.Money {
 	t.Helper()
 
-	return money(t, minorUnits, models.CurrencyUSD)
-}
-
-func gel(t *testing.T, minorUnits int64) models.Money {
-	t.Helper()
-
-	return money(t, minorUnits, models.CurrencyGEL)
-}
-
-func money(t *testing.T, minorUnits int64, currency models.Currency) models.Money {
-	t.Helper()
-
-	amount, err := models.NewMoney(minorUnits, currency)
+	amount, err := money.FromMinorUnits(minorUnits, usd)
 	if err != nil {
-		t.Fatalf("NewMoney: %v", err)
+		t.Fatalf("FromMinorUnits: %v", err)
 	}
 
 	return amount
 }
 
-func lineItem(t *testing.T, key, description string, minorUnits int64) models.LineItem {
+func lineItem(t *testing.T, key, description string, minorUnits int64) *feesv1.LineItem {
 	t.Helper()
 
-	return models.LineItem{
-		ID:             uuid.Must(uuid.NewV7()),
-		BillID:         models.BillID(customerID, startTime),
+	return &feesv1.LineItem{
+		Id:             uuid.Must(uuid.NewV7()).String(),
+		BillId:         workflow.BillID(customerID, startTime),
 		IdempotencyKey: key,
 		Description:    description,
-		Amount:         usd(t, minorUnits),
-		CreatedAt:      startTime,
+		Amount:         usdAmount(t, minorUnits),
+		CreatedAt:      timestamppb.New(startTime),
 	}
 }
 
@@ -587,23 +606,27 @@ func assertRejected(t *testing.T, outcome *updateOutcome, wantType string) {
 	}
 }
 
-func assertBillClosed(t *testing.T, bill models.Bill, reason models.CloseReason, charge models.ChargeStatus) {
+func assertBillClosed(t *testing.T, bill *feesv1.Bill, reason feesv1.CloseReason, charge feesv1.ChargeStatus) {
 	t.Helper()
 
-	if bill.Status != models.BillStatusClosed || bill.CloseReason != reason || bill.ChargeStatus != charge {
-		t.Errorf("bill = %s/%s/%s, want CLOSED/%s/%s", bill.Status, bill.CloseReason, bill.ChargeStatus, reason, charge)
+	closedAsExpected := bill.GetStatus() == feesv1.BillStatus_BILL_STATUS_CLOSED && bill.GetCloseReason() == reason &&
+		bill.GetChargeStatus() == charge
+	if !closedAsExpected {
+		t.Errorf("bill = %s/%s/%s, want CLOSED/%s/%s",
+			bill.GetStatus(), bill.GetCloseReason(), bill.GetChargeStatus(), reason, charge)
 	}
 
-	if bill.ChargeCompletedAt.IsZero() {
-		t.Error("ChargeCompletedAt is unset")
+	if bill.GetChargeCompletedAt() == nil {
+		t.Error("charge_completed_at is unset")
 	}
 }
 
-func assertMoney(t *testing.T, got models.Money, wantMinorUnits int64) {
+func assertTotal(t *testing.T, got *moneypb.Money, wantMinorUnits int64) {
 	t.Helper()
 
-	if got.MinorUnits() != wantMinorUnits || got.Currency() != models.CurrencyUSD {
-		t.Errorf("amount = %s, want %d USD minor units", got, wantMinorUnits)
+	minorUnits, err := money.MinorUnits(got)
+	if err != nil || minorUnits != wantMinorUnits || got.GetCurrencyCode() != usd {
+		t.Errorf("total = %v (%d minor units, %v), want %d USD minor units", got, minorUnits, err, wantMinorUnits)
 	}
 }
 
