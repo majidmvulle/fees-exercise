@@ -16,9 +16,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/majidmvulle/fees-exercise/fees/internal/server"
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	"github.com/majidmvulle/fees-exercise/gen/go/fees/v1/feesv1connect"
+	"github.com/majidmvulle/fees-exercise/internal/server"
 )
 
 const (

@@ -7,8 +7,8 @@ import (
 
 	encore "sdk.encore.dev/v2"
 
-	"github.com/majidmvulle/fees-exercise/fees/internal/handler"
-	"github.com/majidmvulle/fees-exercise/fees/internal/server"
+	"github.com/majidmvulle/fees-exercise/internal/handler"
+	"github.com/majidmvulle/fees-exercise/internal/server"
 )
 
 func main() {
