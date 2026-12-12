@@ -50,6 +50,17 @@ jobs:
       - name: Build
         run: make build
 
+      # The repository tests run under `encore test`, which provisions a Postgres database for each test in Docker.
+      - name: Install the Encore CLI
+        run: |
+          brew install encoredev/tap/encore
+          cli="$(encore version)"
+          sdk="$(go list -m -f '{{.Version}}' sdk.encore.dev/v2)"
+          if [ "$cli" != "$sdk" ]; then
+            echo "Encore CLI $cli does not match sdk.encore.dev/v2 $sdk in go.mod" >&2
+            exit 1
+          fi
+
       - name: Test
         run: make test
 
