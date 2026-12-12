@@ -80,14 +80,12 @@ proto-lint:
 proto-breaking:
 	$(BUF) breaking --against '$(BREAKING_AGAINST)'
 
-## proto-deps: re-export the third-party protos Encore imports into third_party/proto.
+## proto-deps: copy the third-party protos the contract imports into third_party/proto, at the versions in buf.lock.
 .PHONY: proto-deps
 proto-deps:
 	rm -rf third_party/proto
-	$(BUF) export buf.build/googleapis/googleapis \
-		--path google/api/annotations.proto --path google/api/http.proto --path google/type/money.proto \
-		-o third_party/proto
-	$(BUF) export buf.build/bufbuild/protovalidate --path buf/validate/validate.proto -o third_party/proto
+	$(BUF) export . -o third_party/proto
+	rm -rf third_party/proto/fees
 
 ## generate: regenerate everything generated: protobuf code, third-party protos and mocks.
 .PHONY: generate
