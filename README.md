@@ -186,7 +186,7 @@ compares the contract with `main`. `make help` lists every target.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `default_close_grace_period` | `24h` | how long after the period ends the timer closes an unclosed bill, when CreateBill sets none |
-| `max_line_items` | `5000` | most line items one bill accepts |
+| `max_line_items` | `5000` | most line items one bill accepts; a bill is also capped at about 1.5 MB of line items, so its state fits a Temporal payload |
 | `charge_retry_window` | `2m` | how long a failing charge is retried before the bill is marked FAILED; short for demos |
 | `workflow_timeout` | `10s` | longest the API waits for a workflow before answering UNAVAILABLE |
 | `temporal.host_port`, `temporal.namespace`, `temporal.task_queue` | `localhost:7233`, `default`, `bills` | where the workflows run |
@@ -259,15 +259,26 @@ CreateBill returns it rather than opening it again.
 ## Trade-offs and known edges
 
 - **Every fee costs a Postgres transaction before it is acknowledged.** That is the price of reads that are never
-  behind. Adds fail with `UNAVAILABLE` while Postgres is down, by design; closing and charging retry until Postgres is
-  back.
+  behind. Adds to one bill are recorded one at a time, so a single bill's throughput is bounded by that round trip.
+  Adds fail with `UNAVAILABLE` while Postgres is down, by design; reads fail with `INTERNAL`; closing and charging
+  retry until Postgres is back.
 - **Orphan rows before close.** If a line item is saved but the reply to the workflow is lost and the client never
   retries, Postgres holds an item the workflow doesn't. It can show in reads and in the running total until the bill
-  closes; closing writes the workflow's set and deletes the orphan, so the invoice always matches the workflow.
+  closes; closing stores the workflow's total and deletes every item the workflow doesn't have, so the invoice always
+  matches the workflow. A late write after the close is refused.
 - **Overlapping periods are allowed.** Nothing stops two bills in one currency from covering the same days; the
-  caller that creates bills owns that rule. `bills:current` picks the latest period start.
-- **A bill holds at most `max_line_items` items**, so its state stays within Temporal's payload limit when the
-  workflow continues as new.
+  caller that creates bills owns that rule. `bills:current` returns the bill accepting fees now, including last
+  period's bill during its grace period, and picks the latest period start when several do.
+- **A bill's line items are capped** by count (`max_line_items`) and by size (about 1.5 MB), so its state stays
+  within Temporal's payload limit when the workflow continues as new.
+- **Workflow changes must replay old histories.** Bills run for a month, so a change that makes the workflow decide
+  differently goes behind `workflow.GetVersion`. A replay test runs recorded histories through the current code and
+  fails if a change isn't versioned.
+- **A charge still failing when its retry window ends is marked FAILED**, though with a real provider the last
+  attempt might have gone through. FAILED is final here: reconciling with the provider, retrying later and skipping
+  zero-total bills are left to a real integration.
+- **A steady stream of adds to one bill can hold off continue-as-new**, because the workflow waits for adds in
+  flight first. See [docs/architecture.md, section 6](docs/architecture.md#6-workflow-durability-decided).
 - **Successful REST calls always return 200**, including creates: Vanguard maps the gRPC contract, which has no 201.
 - **A closed bill is `FAILED_PRECONDITION`, which REST reports as 400**, following the standard gRPC-to-HTTP mapping,
   not 409.

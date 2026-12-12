@@ -141,11 +141,19 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
 ## 6. Workflow durability (Decided)
 
 - When `GetContinueAsNewSuggested()` is set, the workflow continues-as-new with its full state, so a busy bill never
-  hits the history limit.
+  hits the history limit. Before it does, it reads any Close signal still pending: a signal can arrive in the same
+  workflow task as the suggestion, and continuing as new would drop it.
+  - Known gap: the workflow waits for in-flight adds before continuing as new, and keeps accepting new ones meanwhile.
+    Under adds arriving back to back on one bill without pause, that wait may not end and the history keeps growing.
+    Pausing acceptance while continuing as new would fix it, at the cost of briefly rejecting adds.
 - **Per-bill limits** are fixed into the workflow input at creation, like the grace period:
-  - `max_line_items` (default 5,000): the workflow carries every line item through continue-as-new, so the cap keeps
-    its state within Temporal's payload limit (about 2 MB). Past it AddLineItem fails with `TooManyLineItems`
-    (`RESOURCE_EXHAUSTED`, HTTP 429).
+  - `max_line_items_bytes` (default 1.5 MB): the workflow carries every line item through continue-as-new, and that
+    input must stay within Temporal's payload limit (2 MB). The workflow keeps an upper bound of its items' encoded
+    size, counting each character of text at the size ProtoJSON may write it (a control character as a six-byte
+    escape). The bound is computed, not measured, because ProtoJSON varies its whitespace from run to run and a
+    measured size could decide differently on replay.
+  - `max_line_items` (default 5,000): a plain count cap beside it.
+  - Past either, AddLineItem fails with `TooManyLineItems` (`RESOURCE_EXHAUSTED`, HTTP 429).
   - `charge_retry_window` (default 2 minutes, short for demos): how long a failing charge is retried, with backoff up to
     10s between attempts, before the bill is marked `FAILED`. A declined payment fails at once.
 - Workflow code is deterministic: no `time.Now`, no map iteration order in output, and line items kept in a slice.
@@ -156,9 +164,17 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - `ChargeBill`: mocked payment provider, retried with backoff within the charge retry window. It is passed the
     whole bill; a real provider must use the bill ID as its idempotency key. The fake ignores it.
   - `RecordBillCharge`: persists the charge outcome.
-- Retries: `RecordBill` and `RecordLineItem` have a caller waiting, so they give up after three attempts: about a
-  second when Postgres refuses at once, up to 15 seconds (three 5-second timeouts) when it hangs and the Update fails with `StorageUnavailable` (`UNAVAILABLE`). `FinaliseBill` and `RecordBillCharge` have
-  no caller waiting, so they retry until they succeed.
+- Retries: `RecordBill` and `RecordLineItem` have a caller waiting, so they give up after three attempts and the
+  Update fails with `StorageUnavailable` (`UNAVAILABLE`). That takes about a second when Postgres refuses at once, but
+  up to 15 seconds (three 5-second timeouts) when it hangs. That is longer than the API's `workflow_timeout` (10s),
+  so the client then gets `WORKFLOW_UNAVAILABLE` and the add may still be stored afterwards; a retry with the same
+  idempotency key returns it. `FinaliseBill` and `RecordBillCharge` have no caller waiting, so they retry until they
+  succeed.
+- **Versioning.** Bills stay open for a month or more, so a worker deployed mid-period replays histories its
+  predecessor wrote. A change that makes the workflow decide differently goes behind `workflow.GetVersion`, and its
+  old branch stays until no bill that started before it remains open. `TestBillWorkflow_ReplaysRecordedHistories`
+  replays recorded histories (`internal/workflow/testdata/histories`) through the current code, so such a change
+  fails CI if it isn't versioned.
 
 ## 7. State and storage (Decided)
 
@@ -215,14 +231,18 @@ state is unchanged. The client retries with the same idempotency key, and the up
 
 ### Trade-offs
 
-- **Latency:** every add costs one Postgres transaction before it is acknowledged.
+- **Latency:** every add costs one Postgres transaction before it is acknowledged, and adds to one bill are recorded
+  strictly one at a time (the workflow mutex), so one bill's throughput is bounded by that round trip.
 - **Availability:** adds fail while Postgres is down, by design. A fee is never acknowledged unless it is durably
   recorded and listable. Closing and the backstop timer don't depend on Postgres being up at that moment: `FinaliseBill`
   is retried until it succeeds.
 - **Orphan rows:** a row can be committed while the activity's reply is lost and the Update then fails. If the client
-  never retries, Postgres holds an item the workflow doesn't. At close, `FinaliseBill` writes the workflow's
-  authoritative item set and deletes rows outside it, so the invoice always equals the workflow. Before close, such a
-  row can appear in reads, and the stored total can include it; the README names this as a known edge.
+  never retries, Postgres holds an item the workflow doesn't. At close, `FinaliseBill` is given the IDs of the
+  workflow's items, stores the workflow's total and count, and deletes every row not in that set, so the invoice always
+  equals the workflow. Before close, such a row can appear in reads, and the stored total can include it.
+  - A `RecordLineItem` attempt can also commit after Temporal has given up on it, even after the bill is closed. Its
+    transaction locks the bill row and refuses a closed bill (`ErrBillClosed`), so a late write never changes an
+    invoice.
   - If the client does retry, the workflow gives the item a new ID. The upsert must replace the orphan with that
     version: if it kept the old row, `FinaliseBill` would delete the real item as an orphan.
 
@@ -265,7 +285,8 @@ provisions that database in Docker, so `make test` and CI run the whole suite th
   - it was issued for other filters;
   - its sort time is missing or its ID isn't a UUID, so a crafted token fails as the caller's error, not the query's.
 - Overlapping periods for one customer are allowed, and nothing stops them. `GetCurrentBill` takes a currency and
-  returns that currency's open bill containing now, preferring the latest period start.
+  returns that currency's open bill that accepts fees now: its period has started and its grace period after the end
+  has not run out. Last period's bill in its grace period overlaps this period's; the latest period start wins.
   - Known gap: two overlapping bills in one currency can charge a customer twice for the same days. Preventing it
     needs an exclusion constraint, and the workflow would then have to handle a create that fails after it started;
     that is left to the caller that creates bills.
@@ -316,10 +337,16 @@ own `buf.validate.Violations` detail instead.
 | `INVALID_PERIOD` | `INVALID_ARGUMENT` (400) | a period timestamp finer than a microsecond, which Postgres can't store |
 | `INVALID_PAGE_TOKEN` | `INVALID_ARGUMENT` (400) | a token from another query, or tampered with |
 | `BILL_NOT_READY` | `UNAVAILABLE` (503) | the bill's workflow has not stored it yet; retry |
-| `STORAGE_UNAVAILABLE` | `UNAVAILABLE` (503) | Postgres failed while a caller waited; retry |
-| `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | the workflow did not answer within `workflow_timeout`, typically no worker; retry |
+| `STORAGE_UNAVAILABLE` | `UNAVAILABLE` (503) | Postgres failed while an add or a create waited on the workflow; retry |
+| `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | Temporal unreachable, or the workflow did not answer within `workflow_timeout` (typically no worker); retry |
 
-Anything else is `INTERNAL` with a generic message; the cause is logged, never returned.
+Anything else is `INTERNAL` with a generic message; the cause is logged, never returned. That includes Postgres
+failing on a read, or on CreateBill's first lookup: the handler can't tell an outage from a bug there, so it doesn't
+promise that a retry will help.
+
+Metadata names what the error is about where the API knows it: `bill_id` on `BILL_EXISTS`, and on `BILL_NOT_FOUND` or
+`BILL_CLOSED` answered from storage; `customer_id` and `currency_code` when GetCurrentBill finds nothing. Rejections
+that come from the running workflow carry no metadata; the request already names the bill.
 
 ### Validation and third-party protos (Decided)
 
@@ -428,6 +455,7 @@ Code conventions:
   - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, late Update rejection,
     continue-as-new, no state change when `RecordLineItem` fails, charge declines and
     the retry window.
+  - A replay test that runs recorded histories through the current workflow code (section 6, versioning).
   - Handler and workflow client tests with GoMock.
   - Repository tests with `encoretest`, run through `encore test`.
   - Server tests over REST and the Connect protocol.
