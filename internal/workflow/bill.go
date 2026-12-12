@@ -43,6 +43,9 @@ const (
 const (
 	DefaultMaxLineItems      = 5000
 	DefaultChargeRetryWindow = 2 * time.Minute
+	// DefaultMaxLineItemsBytes leaves room under Temporal's 2 MB payload limit for the bill and the rest of the
+	// continue-as-new input.
+	DefaultMaxLineItemsBytes = 1_500_000
 )
 
 // billIDNamespace scopes the UUIDv5 bill IDs to this service, so the same customer, currency and period hash to an
@@ -69,10 +72,15 @@ func limitsWithDefaults(limits *workflowv1.Limits) *workflowv1.Limits {
 	withDefaults := &workflowv1.Limits{
 		MaxLineItems:      limits.GetMaxLineItems(),
 		ChargeRetryWindow: limits.GetChargeRetryWindow(),
+		MaxLineItemsBytes: limits.GetMaxLineItemsBytes(),
 	}
 
 	if withDefaults.GetMaxLineItems() <= 0 {
 		withDefaults.MaxLineItems = DefaultMaxLineItems
+	}
+
+	if withDefaults.GetMaxLineItemsBytes() <= 0 {
+		withDefaults.MaxLineItemsBytes = DefaultMaxLineItemsBytes
 	}
 
 	if withDefaults.GetChargeRetryWindow().AsDuration() <= 0 {

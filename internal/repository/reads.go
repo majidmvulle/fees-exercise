@@ -45,15 +45,17 @@ func (s *Store) GetBill(ctx context.Context, billID string) (*feesv1.Bill, error
 	return bill, nil
 }
 
-// GetCurrentBill returns the customer's open bill in currencyCode whose period contains now, or ErrNotFound.
-// Periods may overlap; the bill with the latest period start wins.
+// GetCurrentBill returns the customer's open bill in currencyCode that accepts fees now, or ErrNotFound: one whose
+// period has started and whose grace period after the period's end has not run out. Periods may overlap, and a bill
+// in its grace period overlaps the next; the bill with the latest period start wins.
 func (s *Store) GetCurrentBill(
 	ctx context.Context, customerID, currencyCode string, now time.Time,
 ) (*feesv1.Bill, error) {
 	bill, err := scanBill(s.read.QueryRow(ctx, `
 		select `+billColumns+` from bills
 		where customer_id = $1 and currency_code = $2 and status = 'open'
-			and period_start_at <= $3 and period_end_at > $3
+			and period_start_at <= $3
+			and period_end_at + close_grace_period_ns / 1000 * interval '1 microsecond' > $3
 		order by period_start_at desc, id desc
 		limit 1`,
 		customerID, currencyCode, now))

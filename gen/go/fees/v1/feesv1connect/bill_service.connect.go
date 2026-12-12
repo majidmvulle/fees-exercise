@@ -101,8 +101,9 @@ type BillServiceClient interface {
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)
-	// GetCurrentBill returns the customer's open bill in a currency whose period contains the current time, so
-	// fee producers needn't track bill IDs. If periods overlap, the bill with the latest period start wins.
+	// GetCurrentBill returns the customer's open bill in a currency that accepts fees now, so fee producers
+	// needn't track bill IDs: its period has started and the grace period after its end has not run out. If
+	// several do, such as last period's bill in its grace period and this period's, the latest period start wins.
 	// Fails with NOT_FOUND if there is none.
 	GetCurrentBill(context.Context, *v1.GetCurrentBillRequest) (*v1.GetCurrentBillResponse, error)
 	// ListBills lists bills, newest period first, optionally for one customer and filtered by status
@@ -135,8 +136,9 @@ type BillServiceHandler interface {
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)
-	// GetCurrentBill returns the customer's open bill in a currency whose period contains the current time, so
-	// fee producers needn't track bill IDs. If periods overlap, the bill with the latest period start wins.
+	// GetCurrentBill returns the customer's open bill in a currency that accepts fees now, so fee producers
+	// needn't track bill IDs: its period has started and the grace period after its end has not run out. If
+	// several do, such as last period's bill in its grace period and this period's, the latest period start wins.
 	// Fails with NOT_FOUND if there is none.
 	GetCurrentBill(context.Context, *v1.GetCurrentBillRequest) (*v1.GetCurrentBillResponse, error)
 	// ListBills lists bills, newest period first, optionally for one customer and filtered by status

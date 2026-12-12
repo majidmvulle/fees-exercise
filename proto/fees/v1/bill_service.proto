@@ -27,8 +27,9 @@ service BillService {
     option (google.api.http) = {get: "/v1/bills/{bill_id}"};
   }
 
-  // GetCurrentBill returns the customer's open bill in a currency whose period contains the current time, so
-  // fee producers needn't track bill IDs. If periods overlap, the bill with the latest period start wins.
+  // GetCurrentBill returns the customer's open bill in a currency that accepts fees now, so fee producers
+  // needn't track bill IDs: its period has started and the grace period after its end has not run out. If
+  // several do, such as last period's bill in its grace period and this period's, the latest period start wins.
   // Fails with NOT_FOUND if there is none.
   rpc GetCurrentBill(GetCurrentBillRequest) returns (GetCurrentBillResponse) {
     option (google.api.http) = {get: "/v1/customers/{customer_id}/bills:current"};

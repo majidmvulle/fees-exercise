@@ -32,10 +32,13 @@ const (
 // never alters a bill already in flight.
 type Limits struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// max_line_items caps the line items on the bill, keeping its state within Temporal's payload limits.
+	// max_line_items caps the number of line items on the bill.
 	MaxLineItems int32 `protobuf:"varint,1,opt,name=max_line_items,json=maxLineItems,proto3" json:"max_line_items,omitempty"`
 	// charge_retry_window is how long a failing charge is retried before the bill's charge is marked failed.
 	ChargeRetryWindow *durationpb.Duration `protobuf:"bytes,2,opt,name=charge_retry_window,json=chargeRetryWindow,proto3" json:"charge_retry_window,omitempty"`
+	// max_line_items_bytes caps an upper bound of the line items' encoded size, so the state carried through
+	// continue-as-new stays within Temporal's payload limit whatever text the items hold.
+	MaxLineItemsBytes int64 `protobuf:"varint,3,opt,name=max_line_items_bytes,json=maxLineItemsBytes,proto3" json:"max_line_items_bytes,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -82,6 +85,13 @@ func (x *Limits) GetChargeRetryWindow() *durationpb.Duration {
 		return x.ChargeRetryWindow
 	}
 	return nil
+}
+
+func (x *Limits) GetMaxLineItemsBytes() int64 {
+	if x != nil {
+		return x.MaxLineItemsBytes
+	}
+	return 0
 }
 
 // BillWorkflowInput starts the bill workflow. A new bill sets bill and limits; continue-as-new also carries the line
@@ -338,10 +348,11 @@ var File_fees_workflow_v1_bill_workflow_proto protoreflect.FileDescriptor
 
 const file_fees_workflow_v1_bill_workflow_proto_rawDesc = "" +
 	"\n" +
-	"$fees/workflow/v1/bill_workflow.proto\x12\x10fees.workflow.v1\x1a\x12fees/v1/bill.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x17google/type/money.proto\"y\n" +
+	"$fees/workflow/v1/bill_workflow.proto\x12\x10fees.workflow.v1\x1a\x12fees/v1/bill.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x17google/type/money.proto\"\xaa\x01\n" +
 	"\x06Limits\x12$\n" +
 	"\x0emax_line_items\x18\x01 \x01(\x05R\fmaxLineItems\x12I\n" +
-	"\x13charge_retry_window\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x11chargeRetryWindow\"\xb6\x01\n" +
+	"\x13charge_retry_window\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x11chargeRetryWindow\x12/\n" +
+	"\x14max_line_items_bytes\x18\x03 \x01(\x03R\x11maxLineItemsBytes\"\xb6\x01\n" +
 	"\x11BillWorkflowInput\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\x120\n" +
 	"\x06limits\x18\x02 \x01(\v2\x18.fees.workflow.v1.LimitsR\x06limits\x120\n" +

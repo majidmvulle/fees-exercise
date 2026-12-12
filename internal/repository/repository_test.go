@@ -136,6 +136,29 @@ func TestStore_FinaliseBillClosesItAndDropsOrphans(t *testing.T) {
 	assertStoredLineItems(ctx, t, store, bill.GetId(), kept)
 }
 
+func TestStore_RecordLineItemLeavesAClosedBillAlone(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd)
+	mustInsert(ctx, t, store, bill)
+
+	kept := lineItem(t, bill, "fee-1", 1500)
+	mustRecord(ctx, t, store, kept, 1500, 1)
+
+	closed := closeBill(t, bill, 1500, 1)
+	mustFinalise(ctx, t, store, closed, kept.GetId())
+
+	// An attempt Temporal had already given up on commits after the close.
+	late := lineItem(t, bill, "fee-2", 250)
+	if err := store.RecordLineItem(ctx, late, usdAmount(t, 1750), 2); !errors.Is(err, repository.ErrBillClosed) {
+		t.Errorf("RecordLineItem on a closed bill: error = %v, want ErrBillClosed", err)
+	}
+
+	assertStoredBill(ctx, t, store, closed)
+	assertStoredLineItems(ctx, t, store, bill.GetId(), kept)
+}
+
 func TestStore_FinaliseBillWithNoLineItemsDropsEveryOrphan(t *testing.T) {
 	t.Parallel()
 
@@ -184,6 +207,10 @@ func TestStore_WritesToAMissingBillFail(t *testing.T) {
 	if err := store.RecordBillCharge(ctx, closed); err == nil {
 		t.Error("RecordBillCharge of a missing bill succeeded")
 	}
+
+	if err := store.RecordLineItem(ctx, lineItem(t, closed, "fee-1", 100), usdAmount(t, 100), 1); err == nil {
+		t.Error("RecordLineItem of a missing bill succeeded")
+	}
 }
 
 func TestStore_GetCurrentBill(t *testing.T) {
@@ -219,6 +246,34 @@ func TestStore_GetCurrentBill(t *testing.T) {
 
 	if _, err := store.GetCurrentBill(ctx, customer, "OMR", now); !errors.Is(err, repository.ErrNotFound) {
 		t.Errorf("GetCurrentBill in a currency with no bills: error = %v, want %v", err, repository.ErrNotFound)
+	}
+}
+
+func TestStore_GetCurrentBillDuringTheGracePeriod(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd) // Ends 1 January, with a 24-hour grace period.
+	mustInsert(ctx, t, store, bill)
+
+	end := bill.GetPeriodEndAt().AsTime()
+
+	current, err := store.GetCurrentBill(ctx, customer, usd, end.Add(23*time.Hour))
+	if err != nil || current.GetId() != bill.GetId() {
+		t.Errorf("GetCurrentBill in the grace period = %v, %v; want the bill, which still accepts fees", current, err)
+	}
+
+	if _, err := store.GetCurrentBill(ctx, customer, usd, end.Add(24*time.Hour)); !errors.Is(err, repository.ErrNotFound) {
+		t.Errorf("GetCurrentBill once the grace period has run out: error = %v, want %v", err, repository.ErrNotFound)
+	}
+
+	// Once the next period's bill exists, it is the current one.
+	next := openBill(t, customer, end, usd)
+	mustInsert(ctx, t, store, next)
+
+	current, err = store.GetCurrentBill(ctx, customer, usd, end.Add(time.Hour))
+	if err != nil || current.GetId() != next.GetId() {
+		t.Errorf("GetCurrentBill with the next period's bill open = %v, %v; want the next bill", current, err)
 	}
 }
 

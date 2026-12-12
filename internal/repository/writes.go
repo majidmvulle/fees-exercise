@@ -54,6 +54,10 @@ func (s *Store) InsertBill(ctx context.Context, bill *feesv1.Bill) error {
 //
 // The total moves only forward: it is set unless the stored count is already higher, so a late retry of an older
 // write never replaces a newer total.
+//
+// A write to a closed bill fails with ErrBillClosed and changes nothing. The workflow closes a bill only after every
+// accepted line item is stored, so such a write is a stale attempt that committed late, after Temporal had given up
+// on it; storing it would put an item on the invoice that the workflow doesn't have.
 func (s *Store) RecordLineItem(
 	ctx context.Context, item *feesv1.LineItem, total *moneypb.Money, lineItemCount int64,
 ) error {
@@ -68,6 +72,10 @@ func (s *Store) RecordLineItem(
 	}
 
 	return s.inTransaction(ctx, func(tx *postgres.Tx) error {
+		if err := lockOpenBill(ctx, tx, item.GetBillId()); err != nil {
+			return err
+		}
+
 		_, err := tx.Exec(ctx, `
 			insert into bills_line_items (id, bill_id, idempotency_key, description, amount_minor, currency_code,
 				created_at)
@@ -180,6 +188,32 @@ func (s *Store) inTransaction(ctx context.Context, work func(tx *postgres.Tx) er
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing transaction: %w", err)
+	}
+
+	return nil
+}
+
+// lockOpenBill locks the bill's row for the rest of the transaction, so a close can't commit in between, and fails
+// unless the bill is stored and open.
+func lockOpenBill(ctx context.Context, tx *postgres.Tx, billID string) error {
+	openKey, err := enumKey(feesv1.BillStatus_BILL_STATUS_OPEN)
+	if err != nil {
+		return err
+	}
+
+	var status string
+
+	err = tx.QueryRow(ctx, `select status from bills where id = $1 for update`, billID).Scan(&status)
+	if errors.Is(err, postgres.ErrNoRows) {
+		return fmt.Errorf("recording line item of bill %s: %w", billID, errBillMissing)
+	}
+
+	if err != nil {
+		return fmt.Errorf("locking bill %s: %w", billID, err)
+	}
+
+	if status != *openKey {
+		return fmt.Errorf("recording line item of bill %s: %w", billID, ErrBillClosed)
 	}
 
 	return nil

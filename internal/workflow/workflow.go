@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
-	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -27,8 +26,10 @@ type billRun struct {
 	lineItems   []*feesv1.LineItem
 	byKey       map[string]int // Idempotency key to index into lineItems.
 	recorded    bool
+	itemsBytes  int64 // Upper bound of the line items' encoded size; see lineItemSizeBound.
 	closeReason feesv1.CloseReason
 	storage     workflow.Mutex
+	closeSignal workflow.ReceiveChannel
 }
 
 // BillWorkflow owns one bill from creation until it is closed and charged.
@@ -56,6 +57,10 @@ func BillWorkflow(ctx workflow.Context, input *workflowv1.BillWorkflowInput) (*f
 		return nil, fmt.Errorf("waiting for accepted line items: %w", err)
 	}
 
+	// A Close signal can arrive in the same moment as the continue-as-new suggestion, before the goroutine reading
+	// signals has run. Continuing as new would drop it, though its sender was told it was delivered.
+	run.drainCloseSignals()
+
 	if !run.closing() {
 		return nil, workflow.NewContinueAsNewError(ctx, BillWorkflow, run.continuationInput())
 	}
@@ -72,10 +77,13 @@ func newBillRun(ctx workflow.Context, input *workflowv1.BillWorkflowInput) *bill
 		byKey:     make(map[string]int, len(input.GetLineItems())),
 		recorded:  input.GetRecorded(),
 		storage:   workflow.NewMutex(ctx),
+		// Read by watchCloseTriggers, and drained before continuing as new.
+		closeSignal: workflow.GetSignalChannel(ctx, SignalClose),
 	}
 
 	for i, item := range run.lineItems {
 		run.byKey[item.GetIdempotencyKey()] = i
+		run.itemsBytes += lineItemSizeBound(item.GetIdempotencyKey(), item.GetDescription())
 	}
 
 	return run
@@ -104,10 +112,8 @@ func (r *billRun) registerHandlers(ctx workflow.Context) error {
 
 // watchCloseTriggers requests a close on the first Close signal or when the bill's close time arrives.
 func (r *billRun) watchCloseTriggers(ctx workflow.Context) {
-	signals := workflow.GetSignalChannel(ctx, SignalClose)
-
 	workflow.Go(ctx, func(ctx workflow.Context) {
-		for signals.Receive(ctx, nil) {
+		for r.closeSignal.Receive(ctx, nil) {
 			r.requestClose(feesv1.CloseReason_CLOSE_REASON_REQUESTED)
 		}
 	})
@@ -126,6 +132,13 @@ func (r *billRun) watchCloseTriggers(ctx workflow.Context) {
 			r.requestClose(feesv1.CloseReason_CLOSE_REASON_PERIOD_ENDED)
 		}
 	})
+}
+
+// drainCloseSignals takes any Close signal not yet read and requests the close.
+func (r *billRun) drainCloseSignals() {
+	for r.closeSignal.ReceiveAsync(nil) {
+		r.requestClose(feesv1.CloseReason_CLOSE_REASON_REQUESTED)
+	}
 }
 
 // requestClose records why the bill closes. The first trigger wins; later ones change nothing.
@@ -223,6 +236,7 @@ func (r *billRun) addLineItem(
 
 	r.byKey[item.GetIdempotencyKey()] = len(r.lineItems)
 	r.lineItems = append(r.lineItems, item)
+	r.itemsBytes += lineItemSizeBound(item.GetIdempotencyKey(), item.GetDescription())
 	r.bill.Total = total
 	r.bill.LineItemCount = input.GetLineItemCount()
 
@@ -245,12 +259,14 @@ func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, 
 		return index, true, nil
 	}
 
-	return 0, false, r.checkNewLineItem(request.GetAmount())
+	return 0, false, r.checkNewLineItem(request)
 }
 
-// checkNewLineItem checks a new line item's amount against the bill: its currency, sign and size, and the bill's
+// checkNewLineItem checks a new line item against the bill: its amount's currency, sign and size, and the bill's
 // room for another item.
-func (r *billRun) checkNewLineItem(amount *moneypb.Money) error {
+func (r *billRun) checkNewLineItem(request *feesv1.AddLineItemRequest) error {
+	amount := request.GetAmount()
+
 	if amount.GetCurrencyCode() != r.bill.GetCurrencyCode() {
 		return temporal.NewApplicationErrorWithCause("the amount is not in the bill's currency",
 			ErrorTypeInvalidLineItem, money.ErrCurrencyMismatch)
@@ -268,6 +284,12 @@ func (r *billRun) checkNewLineItem(amount *moneypb.Money) error {
 	if r.bill.GetLineItemCount() >= int64(r.limits.GetMaxLineItems()) {
 		return temporal.NewApplicationError(
 			fmt.Sprintf("the bill already holds %d line items", r.limits.GetMaxLineItems()), ErrorTypeTooManyLineItems)
+	}
+
+	itemBytes := lineItemSizeBound(request.GetIdempotencyKey(), request.GetDescription())
+	if r.itemsBytes+itemBytes > r.limits.GetMaxLineItemsBytes() {
+		return temporal.NewApplicationError("the bill's line items have reached their size limit",
+			ErrorTypeTooManyLineItems)
 	}
 
 	if _, err := money.Add(r.bill.GetTotal(), amount); err != nil {
