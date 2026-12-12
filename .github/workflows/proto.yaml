@@ -1,4 +1,4 @@
-name: Proto
+name: Protobuf contract checks (lint, breaking changes, generated code)
 on:
   pull_request:
     branches:
