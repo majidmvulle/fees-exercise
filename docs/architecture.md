@@ -15,7 +15,7 @@ Requirements from both briefs:
 3. Close an active bill, showing the total and every line item charged.
 4. Reject line items once the bill is closed.
 5. Query open and closed bills.
-6. Multi-currency: GEL and USD (we add AED).
+6. Multi-currency: GEL and USD (we add OMR, which has 3 decimal places).
 7. Encore, Temporal (local dev server), Temporal signals, README, unit tests.
 
 ## 2. Stack (Decided)
@@ -28,7 +28,7 @@ Requirements from both briefs:
 | Transport | connect-go **v1** | One handler serves gRPC, gRPC-Web and Connect. Internal services use gRPC; v1 because Vanguard targets it. |
 | REST | Vanguard transcoding from `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. |
 | Workflows | Temporal Go SDK, `temporal server start-dev` | Temporalite is archived; the CLI dev server replaces it. |
-| Database | Encore-managed Postgres, queried with sqlc (pgx/v5) | See section 7. |
+| Database | Encore-managed Postgres | Mirror of bill state, written before each acknowledgement. See section 7. |
 
 Verified by spike: a connect-go handler behind an Encore v2 `{"type":"grpc"}` spec answers gRPC (h2c), Connect-JSON and
 gRPC-Web through the `api` gateway.
@@ -54,7 +54,8 @@ gRPC-Web through the `api` gateway.
   handler run, then returns the created line item or a rejection:
   - closed bill: `FAILED_PRECONDITION` (HTTP 409);
   - currency mismatch or sub-minor precision: `INVALID_ARGUMENT` (HTTP 400);
-  - no worker available before the deadline: `UNAVAILABLE` (HTTP 503), never a false success.
+  - no worker available, or Postgres unreachable, before the deadline: `UNAVAILABLE` (HTTP 503), never a false
+    success. The client retries with the same idempotency key.
 - **Closing is a Temporal Signal: asynchronous.** The brief asks for signals ("signalling that the end of the month has
   been reached"). The API returns 202 Accepted and the invoice is read with GetBill. Charging is asynchronous anyway, so
   clients already read the bill to see `CHARGED`.
@@ -70,11 +71,14 @@ gRPC-Web through the `api` gateway.
 
 ## 4. Money and currency (Decided)
 
-- **One currency per bill:** GEL, USD or AED (all with 2 minor digits). Fixed at creation. No FX anywhere.
+- **One currency per bill:** GEL (2 minor digits, tetri), USD (2, cents) or OMR (3, baisa). Fixed at creation. No FX
+  anywhere. OMR is included deliberately: a 3-digit currency proves the precision rules are per currency, not a
+  hard-coded "cents".
 - **Wire type:** `google.type.Money` (`currency_code`, `units`, `nanos`). It's standard, interoperable and readable as
   JSON. protovalidate restricts `currency_code` to the supported set.
-- **Precision:** an amount that is not a whole number of minor units (for example USD 0.005) is rejected with
-  `INVALID_ARGUMENT`. Rounding is the caller's business decision, and our totals stay exact.
+- **Precision:** an amount that is not a whole number of minor units is rejected with `INVALID_ARGUMENT`.
+  - USD 0.005 and OMR 1.2345 are rejected; OMR 1.234 is accepted and stored as 1234 baisa.
+  - Rounding is the caller's business decision, and our totals stay exact.
 - **Internal type:** `int64` minor units + currency, in the workflow and in Postgres (`BIGINT`).
   - `float` is rejected: binary rounding errors.
   - `string` decimal is exact but needs decoding everywhere and has no arithmetic.
@@ -87,9 +91,14 @@ gRPC-Web through the `api` gateway.
 
 ## 5. Identity and idempotency (Proposed)
 
-- **Workflow ID = `bill/{customer_id}/{period_start}`**, with reuse policy *reject duplicate*. That enforces at most one
-  bill per customer per period. A repeated CreateBill returns `ALREADY_EXISTS` (409) with the existing bill ID.
-- **Bill ID** is either that workflow ID, URL-safe encoded, or a UUID stored on the bill. To decide in the proto PR.
+- **Bill ID = UUIDv5 of `(customer_id, period_start)`** under a fixed namespace UUID.
+  - Opaque: customer IDs never appear in URLs or logs.
+  - Deterministic: the same customer and period always produce the same ID, so the API reaches the workflow without a
+    lookup.
+  - Considered and rejected: the readable `bill/{customer_id}/{period_start}` (leaks the customer ID), and a random UUID
+    (needs a lookup on every add and close, and one-bill-per-period must be enforced elsewhere).
+- **Workflow ID = `bill-{bill_id}`**, with reuse policy *reject duplicate*. That enforces at most one bill per customer
+  per period. A repeated CreateBill returns `ALREADY_EXISTS` (409) carrying the existing bill ID.
 - **Line items carry a client-supplied `idempotency_key`.** The workflow keeps a set of seen keys, so a retried Update
   returns the original line item instead of adding a duplicate. The Update ID is set to the same key.
 - **Periods** are half-open `[period_start, period_end)` in UTC.
@@ -100,40 +109,67 @@ gRPC-Web through the `api` gateway.
   hits the history limit.
 - Workflow code is deterministic: no `time.Now`, no map iteration order in output, and line items kept in a slice.
 - Activities:
-  - `ProjectBill`: upserts the bill and its new line items into Postgres.
+  - `RecordBill`: inserts the bill row at workflow start.
+  - `RecordLineItem`: inserts the line item and the new bill total in one transaction (section 7).
   - `FinaliseBill`: persists the frozen invoice at close.
   - `ChargeBill`: mocked payment provider, retried with backoff, idempotent on bill ID.
 
 ## 7. State and storage (Decided)
 
-Temporal is the source of truth for in-flight bills, as the brief asks. Postgres is the permanent record once a bill
-closes.
+Temporal decides; Postgres mirrors every acknowledged change synchronously. Temporal is the first-class store of bill
+state as the brief asks: it validates, orders, closes and charges. Postgres holds a copy that is never behind what a
+client has been told, and it is the permanent record after Temporal's retention deletes the closed workflow (1 day on
+the dev server).
 
-- **While OPEN, the workflow state is authoritative.** Updates mutate it; Temporal's history makes it crash-proof and
-  gives one writer per bill with no races.
-- **Projection.** After each state change, the `ProjectBill` activity upserts into `bills` and `bills_line_items`.
-  - Every state change bumps a monotonic `version`.
-  - Upserts use `WHERE bills.version < EXCLUDED.version`, so retried or out-of-order writes never regress a row.
-  - Line items are keyed on `(bill_id, idempotency_key)`.
-- **At close, `FinaliseBill` writes the frozen invoice before the charge starts.** Closed workflows are deleted after the
-  namespace retention period (1 day on the dev server). By then the invoice is already durable in Postgres, so the
-  financial record never depends on Temporal retention.
-- **Read routing.**
-  - Open bills (GetBill, GetCurrentBill, ListBillLineItems) are read with a workflow Query: strongly consistent.
-  - Closed bills are read from Postgres, the permanent record.
-  - ListBills always reads Postgres. It is eventually consistent for open bills (bounded by projection lag), and the
-    README says so.
-- **sqlc on Encore's database.**
-  - Encore declares and provisions the database and runs migrations.
-  - Encore v2's query handle returns its own row types, which satisfy neither sqlc's pgx `DBTX` nor `database/sql`.
-    So sqlc (pgx/v5) runs on a `pgxpool` opened from `db.ConnectionString()`.
-  - Under `encoretest`, that connection string resolves to each test's isolated database.
-  - Those queries aren't traced by Encore, so `otelpgx` adds them to the same OpenTelemetry traces.
-- **Tables** (brokerbase naming): `bills`, `bills_line_items`.
-- **Queries:**
-  - `UpsertBill` (version-guarded)
-  - `InsertBillLineItem` (`ON CONFLICT (bill_id, idempotency_key) DO NOTHING`)
-  - `FinaliseBill` (status, total, `closed_at`)
+### Write path: CreateBill
+
+CreateBill uses Temporal's Update-with-Start. It starts the workflow and waits on an `Initialise` Update that runs
+`RecordBill`, so the API replies only once the bill row exists. A GetBill straight after CreateBill never 404s.
+
+### Write path: AddLineItem
+
+1. The Update validator rejects a closed bill, a currency mismatch or bad precision. Nothing is written.
+2. The handler takes a workflow mutex, so line items for one bill are recorded strictly one at a time.
+3. It runs `RecordLineItem`, which in one Postgres transaction:
+   - inserts the item with `ON CONFLICT (bill_id, idempotency_key) DO NOTHING`;
+   - sets the bill's total and `version`, guarded by `WHERE version < $new_version`.
+4. Only after the activity succeeds does the handler add the item to the workflow state and reply.
+
+The activity retries briefly. If Postgres stays unreachable, the Update fails with `UNAVAILABLE` (503) and the workflow
+state is unchanged. The client retries with the same idempotency key, and the duplicate insert is a no-op.
+
+### Trade-offs (documented in the README)
+
+- **Latency:** every add costs one Postgres transaction before it is acknowledged.
+- **Availability:** adds fail while Postgres is down, by design. A fee is never acknowledged unless it is durably
+  recorded and listable. Closing and the backstop timer don't depend on Postgres being up at that moment: `FinaliseBill`
+  is retried until it succeeds.
+- **Orphan rows:** a row can be committed while the activity's reply is lost and the Update then fails. If the client
+  never retries, Postgres holds an item the workflow doesn't. At close, `FinaliseBill` writes the workflow's
+  authoritative item set and deletes rows outside it, so the invoice always equals the workflow. Before close, such a
+  row can appear in reads; the README names this as a known edge.
+
+### Read path
+
+All reads (GetBill, GetCurrentBill, ListBills, ListBillLineItems) come from Postgres. Every acknowledged change is
+already there, so there is no projection lag. The workflow Query stays available for debugging.
+
+### Database access (open)
+
+- **Encore's `db.Query` / `Scan`:** traced by Encore and idiomatic for Encore. Recommended.
+- **sqlc over a `pgxpool` from `db.ConnectionString()`:** checked at compile time, but untraced without `otelpgx`, and
+  it bypasses Encore's read and write handles.
+
+Encore v2's handle returns its own row types, so sqlc cannot sit on it directly.
+
+### Tables and queries
+
+- Tables (brokerbase naming): `bills`, `bills_line_items`.
+- Queries:
+  - `InsertBill`
+  - `InsertBillLineItem` (idempotent)
+  - `UpdateBillTotal` (version-guarded)
+  - `FinaliseBill` (status, total, `closed_at`, drops orphan items)
   - `MarkBillCharged`
   - `MarkBillChargeFailed`
   - `GetBill`
@@ -141,7 +177,7 @@ closes.
   - `ListBills` (filters + keyset pagination)
   - `ListBillLineItems` (keyset pagination)
 
-## 8. API surface (Proposed; needs approval before any proto is written)
+## 8. API surface (Decided)
 
 | RPC | REST | Semantics |
 | --- | --- | --- |
@@ -165,8 +201,7 @@ Omitted to keep the exercise focused. Each would be required before production.
   customer. Fee producers should be scoped to the fee types they own.
 - **Enumerable identifiers.** Bill IDs derived from `customer_id` and period are guessable. Without authorization, any
   caller can read any customer's bill.
-- **Audit trail.** Line items don't record which service or user added them. Temporal history holds this only until
-  retention expires.
+- **Audit trail.** Line items don't record which service or user added them.
 - **Real payment provider, FX, credits and refunds, tax.**
 
 ## 10. Repository layout (Proposed)
@@ -181,13 +216,12 @@ fees/
   fees.config.toml                 # default close grace period, Temporal address, task queue
   main.go                          # connect + vanguard mux, encore.Run
   cmd/worker/main.go               # Temporal worker (Encore worker)
-  sqlc.yaml
   internal/config/
   internal/handler/                # proto <-> models, no business logic
   internal/service/                # talks to Temporal client and repository
   internal/models/                 # Money, Bill, LineItem, status
   internal/workflow/               # bill workflow, activities
-  internal/repository/             # queries/*.sql + generated sqlc code
+  internal/repository/             # Postgres queries
   migrations/
 docs/
 ```
@@ -206,14 +240,14 @@ Brokerbase rules adopted:
   nestif 5, lll 120, varnamelen, wsl_v5, testpackage, exhaustive. No `nolint` suppressions to pass.
 - **buf lint** (STANDARD + COMMENTS) and **buf breaking** against `main`.
 - **govulncheck** and `go vet`.
-- **Generated code check**: `buf generate`, `sqlc generate` and `go generate` (mocks) leave no diff.
+- **Generated code check**: `buf generate` and `go generate` (mocks) leave no diff.
 - **Tests:**
   - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, close idempotency, late Update
-    rejection, continue-as-new, finalise-before-charge ordering.
+    rejection, continue-as-new, finalise-before-charge ordering, no state change when `RecordLineItem` fails.
   - Handler and service tests with GoMock.
   - Repository tests with `encoretest`.
   - An end-to-end test against the dev server.
-- **Makefile** targets mirroring brokerbase: `proto`, `proto-lint`, `sqlc`, `lint`, `test`, `mocks`, `run`, `temporal`.
+- **Makefile** targets mirroring brokerbase: `proto`, `proto-lint`, `lint`, `test`, `mocks`, `run`, `temporal`.
 - **GitHub Actions**: proto lint and breaking, golangci-lint, tests, generated-code check.
 
 ## 12. Delivery plan
@@ -222,10 +256,10 @@ Branches `<type>/<short-description>` off `main`, one PR per milestone, rebase-m
 visible. Every commit builds and passes lint and tests.
 
 1. `docs/architecture-plan`: this document.
-2. `chore/scaffold`: Encore v2 app, gateway, Makefile, golangci, buf and sqlc config, CI workflows.
+2. `chore/scaffold`: Encore v2 app, gateway, Makefile, golangci, buf config, CI workflows.
 3. `feat/proto-contract`: protos for section 8 (after approval).
 4. `feat/money`: Money model, currency table, `google.type.Money` conversion, overflow-checked arithmetic, tests.
 5. `feat/bill-workflow`: workflow, Update, Signal, timer, activities, testsuite tests.
-6. `feat/bill-storage`: migrations, sqlc queries, projection and finalise activities, tests.
-7. `feat/bill-api`: connect handlers, service, read routing, Vanguard REST, error mapping, tests.
+6. `feat/bill-storage`: migrations, queries, record and finalise activities, tests.
+7. `feat/bill-api`: connect handlers, service, Vanguard REST, error mapping, tests.
 8. `docs/readme`: run and test guide, design rationale, Encore v1 vs v2, followed by an AI critical review pass.
