@@ -14,7 +14,7 @@ import (
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
 )
 
-//go:generate go tool mockgen -destination=mocks_activities_test.go -package=workflow_test . BillStore,PaymentProvider
+//go:generate go tool mockgen -source=activities.go -destination=mocks_activities_test.go -package=workflow_test -mock_names=billStore=MockBillStore,paymentProvider=MockPaymentProvider
 
 // Retry settings. Storage writes a caller waits on give up after about a second, so the API can answer UNAVAILABLE
 // promptly; writes no caller waits on retry until they succeed; the charge backs off to 10s between attempts.
@@ -31,12 +31,12 @@ const (
 	retryBackoffCoefficient = 2
 )
 
-// ErrPaymentDeclined is returned by a PaymentProvider when the charge was refused and retrying cannot help.
+// ErrPaymentDeclined is returned by a payment provider when the charge was refused and retrying cannot help.
 var ErrPaymentDeclined = errors.New("payment declined")
 
-// BillStore keeps the durable copy of bills that reads are served from. Every method must be idempotent: Temporal
+// billStore keeps the durable copy of bills that reads are served from. Every method must be idempotent: Temporal
 // retries activities, so each call can arrive more than once.
-type BillStore interface {
+type billStore interface {
 	// InsertBill stores a newly opened bill.
 	InsertBill(ctx context.Context, bill *feesv1.Bill) error
 	// RecordLineItem stores the line item and sets the bill's total and line item count, in one transaction. It
@@ -48,20 +48,20 @@ type BillStore interface {
 	RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error
 }
 
-// PaymentProvider charges a closed bill's total to the customer. Charge must be idempotent on the bill's ID, so a
+// paymentProvider charges a closed bill's total to the customer. Charge must be idempotent on the bill's ID, so a
 // retried charge never takes the money twice.
-type PaymentProvider interface {
+type paymentProvider interface {
 	Charge(ctx context.Context, bill *feesv1.Bill) error
 }
 
 // Activities are the bill workflow's side effects: storage writes and the charge.
 type Activities struct {
-	store    BillStore
-	payments PaymentProvider
+	store    billStore
+	payments paymentProvider
 }
 
 // NewActivities returns the bill workflow's activities, writing to store and charging through payments.
-func NewActivities(store BillStore, payments PaymentProvider) *Activities {
+func NewActivities(store billStore, payments paymentProvider) *Activities {
 	return &Activities{store: store, payments: payments}
 }
 
