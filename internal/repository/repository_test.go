@@ -249,6 +249,34 @@ func TestStore_GetCurrentBill(t *testing.T) {
 	}
 }
 
+func TestStore_GetCurrentBillDuringTheGracePeriod(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd) // Ends 1 January, with a 24-hour grace period.
+	mustInsert(ctx, t, store, bill)
+
+	end := bill.GetPeriodEndAt().AsTime()
+
+	current, err := store.GetCurrentBill(ctx, customer, usd, end.Add(23*time.Hour))
+	if err != nil || current.GetId() != bill.GetId() {
+		t.Errorf("GetCurrentBill in the grace period = %v, %v; want the bill, which still accepts fees", current, err)
+	}
+
+	if _, err := store.GetCurrentBill(ctx, customer, usd, end.Add(24*time.Hour)); !errors.Is(err, repository.ErrNotFound) {
+		t.Errorf("GetCurrentBill once the grace period has run out: error = %v, want %v", err, repository.ErrNotFound)
+	}
+
+	// Once the next period's bill exists, it is the current one.
+	next := openBill(t, customer, end, usd)
+	mustInsert(ctx, t, store, next)
+
+	current, err = store.GetCurrentBill(ctx, customer, usd, end.Add(time.Hour))
+	if err != nil || current.GetId() != next.GetId() {
+		t.Errorf("GetCurrentBill with the next period's bill open = %v, %v; want the next bill", current, err)
+	}
+}
+
 func TestStore_ListBillsFiltersAndPages(t *testing.T) {
 	t.Parallel()
 
