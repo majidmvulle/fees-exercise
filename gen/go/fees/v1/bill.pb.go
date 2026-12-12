@@ -447,7 +447,7 @@ var File_fees_v1_bill_proto protoreflect.FileDescriptor
 
 const file_fees_v1_bill_proto_rawDesc = "" +
 	"\n" +
-	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\xdd\x05\n" +
+	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x1afees/v1/enum_options.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\xdd\x05\n" +
 	"\x04Bill\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vcustomer_id\x18\x02 \x01(\tR\n" +
@@ -473,21 +473,23 @@ const file_fees_v1_bill_proto_rawDesc = "" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12*\n" +
 	"\x06amount\x18\x05 \x01(\v2\x12.google.type.MoneyR\x06amount\x129\n" +
 	"\n" +
-	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt*W\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt*m\n" +
 	"\n" +
 	"BillStatus\x12\x1b\n" +
-	"\x17BILL_STATUS_UNSPECIFIED\x10\x00\x12\x14\n" +
-	"\x10BILL_STATUS_OPEN\x10\x01\x12\x16\n" +
-	"\x12BILL_STATUS_CLOSED\x10\x02*\x7f\n" +
+	"\x17BILL_STATUS_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x10BILL_STATUS_OPEN\x10\x01\x1a\b\x8a\xb5\x18\x04open\x12\"\n" +
+	"\x12BILL_STATUS_CLOSED\x10\x02\x1a\n" +
+	"\x8a\xb5\x18\x06closed*\xa7\x01\n" +
 	"\fChargeStatus\x12\x1d\n" +
-	"\x19CHARGE_STATUS_UNSPECIFIED\x10\x00\x12\x19\n" +
-	"\x15CHARGE_STATUS_PENDING\x10\x01\x12\x1b\n" +
-	"\x17CHARGE_STATUS_SUCCEEDED\x10\x02\x12\x18\n" +
-	"\x14CHARGE_STATUS_FAILED\x10\x03*f\n" +
+	"\x19CHARGE_STATUS_UNSPECIFIED\x10\x00\x12&\n" +
+	"\x15CHARGE_STATUS_PENDING\x10\x01\x1a\v\x8a\xb5\x18\apending\x12*\n" +
+	"\x17CHARGE_STATUS_SUCCEEDED\x10\x02\x1a\r\x8a\xb5\x18\tsucceeded\x12$\n" +
+	"\x14CHARGE_STATUS_FAILED\x10\x03\x1a\n" +
+	"\x8a\xb5\x18\x06failed*\x87\x01\n" +
 	"\vCloseReason\x12\x1c\n" +
-	"\x18CLOSE_REASON_UNSPECIFIED\x10\x00\x12\x1a\n" +
-	"\x16CLOSE_REASON_REQUESTED\x10\x01\x12\x1d\n" +
-	"\x19CLOSE_REASON_PERIOD_ENDED\x10\x02B\x91\x01\n" +
+	"\x18CLOSE_REASON_UNSPECIFIED\x10\x00\x12)\n" +
+	"\x16CLOSE_REASON_REQUESTED\x10\x01\x1a\r\x8a\xb5\x18\trequested\x12/\n" +
+	"\x19CLOSE_REASON_PERIOD_ENDED\x10\x02\x1a\x10\x8a\xb5\x18\fperiod_endedB\x91\x01\n" +
 	"\vcom.fees.v1B\tBillProtoP\x01Z:github.com/majidmvulle/fees-exercise/gen/go/fees/v1;feesv1\xa2\x02\x03FXX\xaa\x02\aFees.V1\xca\x02\aFees\\V1\xe2\x02\x13Fees\\V1\\GPBMetadata\xea\x02\bFees::V1b\x06proto3"
 
 var (
@@ -539,6 +541,7 @@ func file_fees_v1_bill_proto_init() {
 	if File_fees_v1_bill_proto != nil {
 		return
 	}
+	file_fees_v1_enum_options_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

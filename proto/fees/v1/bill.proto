@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package fees.v1;
 
+import "fees/v1/enum_options.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "google/type/money.proto";
@@ -12,9 +13,9 @@ enum BillStatus {
   // BILL_STATUS_UNSPECIFIED is the zero value; it never describes a stored bill.
   BILL_STATUS_UNSPECIFIED = 0;
   // BILL_STATUS_OPEN accepts line items.
-  BILL_STATUS_OPEN = 1;
+  BILL_STATUS_OPEN = 1 [(key) = "open"];
   // BILL_STATUS_CLOSED has frozen line items and a fixed total.
-  BILL_STATUS_CLOSED = 2;
+  BILL_STATUS_CLOSED = 2 [(key) = "closed"];
 }
 
 // ChargeStatus is the outcome of charging a closed bill's total. Transitions only move forward:
@@ -23,11 +24,11 @@ enum ChargeStatus {
   // CHARGE_STATUS_UNSPECIFIED is the zero value, used while a bill is open and nothing is due yet.
   CHARGE_STATUS_UNSPECIFIED = 0;
   // CHARGE_STATUS_PENDING means the bill is closed and the charge is waiting or being retried.
-  CHARGE_STATUS_PENDING = 1;
+  CHARGE_STATUS_PENDING = 1 [(key) = "pending"];
   // CHARGE_STATUS_SUCCEEDED means the total was charged.
-  CHARGE_STATUS_SUCCEEDED = 2;
+  CHARGE_STATUS_SUCCEEDED = 2 [(key) = "succeeded"];
   // CHARGE_STATUS_FAILED means the charge still failed after every retry.
-  CHARGE_STATUS_FAILED = 3;
+  CHARGE_STATUS_FAILED = 3 [(key) = "failed"];
 }
 
 // CloseReason records what closed a bill.
@@ -35,9 +36,9 @@ enum CloseReason {
   // CLOSE_REASON_UNSPECIFIED is the zero value, used while a bill is open.
   CLOSE_REASON_UNSPECIFIED = 0;
   // CLOSE_REASON_REQUESTED means a caller sent CloseBill.
-  CLOSE_REASON_REQUESTED = 1;
+  CLOSE_REASON_REQUESTED = 1 [(key) = "requested"];
   // CLOSE_REASON_PERIOD_ENDED means no CloseBill arrived and the grace period after the period's end ran out.
-  CLOSE_REASON_PERIOD_ENDED = 2;
+  CLOSE_REASON_PERIOD_ENDED = 2 [(key) = "period_ended"];
 }
 
 // Bill accrues one customer's fees for one billing period, in one currency.
