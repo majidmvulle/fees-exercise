@@ -115,20 +115,37 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   keyset cursor. Retries are already deduplicated by `idempotency_key`, so line item IDs need no determinism.
 - **Workflow ID = `bill-{bill_id}`**, with reuse policy *reject duplicate*. That enforces at most one bill per customer
   per period. A repeated CreateBill returns `ALREADY_EXISTS` (409) carrying the existing bill ID.
+- **The `Initialise` Update is idempotent.** It stores the bill only the first time and reports `Created`. A CreateBill
+  retried after a lost reply reaches the same workflow, gets `Created = false`, and answers `ALREADY_EXISTS` with the
+  bill ID, rather than failing because the workflow already exists.
 - **Line items carry a client-supplied `idempotency_key`.** The workflow keeps a set of seen keys, so a retried Update
   returns the original line item instead of adding a duplicate. The Update ID is set to the same key.
+  - The same key with a different description or amount is rejected (`IdempotencyKeyReused`, `INVALID_ARGUMENT`), so a
+    client that reuses a key by mistake learns of it instead of silently losing a fee.
+  - The check runs before the closed check: a retry of an item accepted before the bill closed still returns the
+    original.
 - **Periods** are half-open `[period_start, period_end)` in UTC.
 
 ## 6. Workflow durability (Proposed)
 
 - When `GetContinueAsNewSuggested()` is set, the workflow continues-as-new with its full state, so a busy bill never
   hits the history limit.
+- **Per-bill limits** are fixed into the workflow input at creation, like the grace period:
+  - `max_line_items` (default 5,000): the workflow carries every line item through continue-as-new, so the cap keeps
+    its state within Temporal's payload limit (about 2 MB). Past it AddLineItem fails with `TooManyLineItems`
+    (`RESOURCE_EXHAUSTED`, HTTP 429).
+  - `charge_retry_window` (default 2 minutes, short for demos): how long a failing charge is retried, with backoff up to
+    10s between attempts, before the bill is marked `FAILED`. A declined payment fails at once.
 - Workflow code is deterministic: no `time.Now`, no map iteration order in output, and line items kept in a slice.
 - Activities:
   - `RecordBill`: inserts the bill row at workflow start.
   - `RecordLineItem`: inserts the line item and the new bill total in one transaction (section 7).
   - `FinaliseBill`: persists the frozen invoice at close.
-  - `ChargeBill`: mocked payment provider, retried with backoff, idempotent on bill ID.
+  - `ChargeBill`: mocked payment provider, retried with backoff within the charge retry window, idempotent on bill ID.
+  - `RecordBillCharge`: persists the charge outcome.
+- Retries: `RecordBill` and `RecordLineItem` have a caller waiting, so they give up after three attempts (about a
+  second) and the Update fails with `StorageUnavailable` (`UNAVAILABLE`). `FinaliseBill` and `RecordBillCharge` have
+  no caller waiting, so they retry until they succeed.
 
 ## 7. State and storage (Decided)
 
@@ -148,7 +165,8 @@ CreateBill uses Temporal's Update-with-Start. It starts the workflow and waits o
 2. The handler takes a workflow mutex, so line items for one bill are recorded strictly one at a time.
 3. It runs `RecordLineItem`, which in one Postgres transaction:
    - inserts the item with `ON CONFLICT (bill_id, idempotency_key) DO NOTHING`;
-   - sets the bill's total and `version`, guarded by `WHERE version < $new_version`.
+   - sets the bill's total and line item count, guarded by `WHERE line_item_count < $new_count`. The count rises with
+     every accepted item, so it doubles as the version: no separate `version` column.
 4. Only after the activity succeeds does the handler add the item to the workflow state and reply.
 
 Why save first, then update the workflow:
@@ -197,7 +215,7 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 - Queries:
   - `InsertBill`
   - `InsertBillLineItem` (idempotent)
-  - `UpdateBillTotal` (version-guarded)
+  - `UpdateBillTotal` (guarded by line item count)
   - `FinaliseBill` (status, total, `closed_at`, `charge_status = PENDING`, drops orphan items)
   - `RecordBillCharge` (`charge_status` SUCCEEDED or FAILED, `charge_completed_at`)
   - `GetBill`
