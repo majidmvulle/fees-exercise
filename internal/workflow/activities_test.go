@@ -132,24 +132,25 @@ func TestBillID(t *testing.T) {
 	periodStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	dubai := time.FixedZone("GST", 4*60*60)
 
-	id := workflow.BillID(customerID, periodStart)
+	id := workflow.BillID(customerID, usd, periodStart)
 
 	if len(id) != 36 || id[14] != '5' {
 		t.Errorf("BillID = %q, want a UUIDv5", id)
 	}
 
-	if again := workflow.BillID(customerID, periodStart); again != id {
+	if again := workflow.BillID(customerID, usd, periodStart); again != id {
 		t.Errorf("BillID is not deterministic: %s then %s", id, again)
 	}
 
-	if sameInstant := workflow.BillID(customerID, periodStart.In(dubai)); sameInstant != id {
+	if sameInstant := workflow.BillID(customerID, usd, periodStart.In(dubai)); sameInstant != id {
 		t.Errorf("BillID depends on the time zone: %s for UTC, %s for GST", id, sameInstant)
 	}
 
 	others := map[string]string{
-		"other customer": workflow.BillID("cust_43", periodStart),
-		"other period":   workflow.BillID(customerID, periodStart.AddDate(0, 1, 0)),
-		"joined fields":  workflow.BillID("cust_4", periodStart),
+		"other customer": workflow.BillID("cust_43", usd, periodStart),
+		"other currency": workflow.BillID(customerID, "GEL", periodStart),
+		"other period":   workflow.BillID(customerID, usd, periodStart.AddDate(0, 1, 0)),
+		"joined fields":  workflow.BillID("cust_4", "2USD", periodStart),
 	}
 
 	for name, other := range others {
@@ -162,7 +163,7 @@ func TestBillID(t *testing.T) {
 func TestWorkflowID(t *testing.T) {
 	t.Parallel()
 
-	id := workflow.BillID(customerID, startTime)
+	id := workflow.BillID(customerID, usd, startTime)
 	if got, want := workflow.WorkflowID(id), "bill-"+id; got != want {
 		t.Errorf("WorkflowID = %q, want %q", got, want)
 	}
