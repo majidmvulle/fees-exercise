@@ -3,6 +3,11 @@
   "name": "fees",
   "lang": "go",
   "package": "./cmd/server",
+  "workers": {
+    "temporal": {
+      "package": "./cmd/worker"
+    }
+  },
   "api": {
     "specs": [
       {
