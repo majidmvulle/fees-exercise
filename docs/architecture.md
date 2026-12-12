@@ -227,26 +227,30 @@ Omitted to keep the exercise focused. Each would be required before production.
 
 ## 10. Repository layout
 
+The fees service is the only service, so it sits at the repository root and uses the standard Go layout. Encore allows
+a service at the app root with the gateway manifest beside it; `encore.service.json` points Encore at `cmd/server`.
+
 ```text
-encore.app.json                    # app-level proto import root: third_party/proto
-buf.yaml, buf.gen.yaml             # buf module at fees/proto
-gateway/encore.gateway.json        # "api" gateway
+encore.app.json                    # app manifest; proto import root third_party/proto
+encore.service.json                # the fees service: grpc spec, REST under /v1, worker "temporal"
+encore.gateway.json                # the "api" gateway
+fees.config.toml                   # default close grace period, Temporal address, task queue
+buf.yaml, buf.gen.yaml             # buf module at proto/, generating into gen/go
+cmd/
+  server/main.go                   # API process: encore.Run
+  worker/main.go                   # Temporal worker (Encore worker)
+internal/
+  config/
+  server/                          # one connect server: connecthttp + Vanguard, validation, health, reflection
+  handler/                         # proto <-> models, no business logic
+  service/                         # talks to the Temporal client and repository
+  models/                          # Money, Bill, LineItem, status
+  workflow/                        # bill workflow, activities
+  repository/                      # Postgres queries
+proto/fees/v1/                     # the contract
 gen/go/                            # generated protobuf + connect code
 third_party/proto/                 # googleapis + protovalidate files, exported by `make proto-deps`
-fees/
-  encore.service.json              # grpc spec + http /v1 prefix (Vanguard), worker "temporal"
-  fees.config.toml                 # default close grace period, Temporal address, task queue
-  proto/fees/v1/                   # the contract; Encore requires a service's protos inside it
-  main.go                          # encore.Run
-  internal/server/                 # one connect server: connecthttp + Vanguard, validation, health, reflection
-  cmd/worker/main.go               # Temporal worker (Encore worker)
-  internal/config/
-  internal/handler/                # proto <-> models, no business logic
-  internal/service/                # talks to Temporal client and repository
-  internal/models/                 # Money, Bill, LineItem, status
-  internal/workflow/               # bill workflow, activities
-  internal/repository/             # Postgres queries
-  migrations/
+migrations/
 docs/
 ```
 
