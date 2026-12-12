@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package fees.v1;
+
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.EnumValueOptions {
+  // key is the enum value's stable short name wherever the value is kept outside protobuf, such as a database
+  // column. It drops the enum's prefix that the value's name carries, and unlike the number it reads the same
+  // everywhere. Every value except the zero value sets one, unique within its enum.
+  string key = 50001;
+}

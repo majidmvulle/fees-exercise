@@ -45,15 +45,16 @@ const (
 	DefaultChargeRetryWindow = 2 * time.Minute
 )
 
-// billIDNamespace scopes the UUIDv5 bill IDs to this service, so the same customer and period hash to an ID that no
-// other system derives. Changing it would re-key every bill.
+// billIDNamespace scopes the UUIDv5 bill IDs to this service, so the same customer, currency and period hash to an
+// ID that no other system derives. Changing it would re-key every bill.
 var billIDNamespace = uuid.MustParse("6f1c6e0e-5b7e-4c55-9a43-6d0f4d2c8a91")
 
-// BillID returns the ID of a customer's bill for the period starting at periodStart. It is a UUIDv5, so the same
-// customer and period always give the same ID: a bill can be addressed without a lookup, and creating it twice is
-// detectable.
-func BillID(customerID string, periodStart time.Time) string {
-	name := customerID + "\x00" + periodStart.UTC().Format(time.RFC3339Nano)
+// BillID returns the ID of a customer's bill in currencyCode for the period starting at periodStart. It is a UUIDv5,
+// so the same customer, currency and period always give the same ID: a bill can be addressed without a lookup, and
+// creating it twice is detectable. The currency is part of it because a customer can hold bills in several
+// currencies for the same period.
+func BillID(customerID, currencyCode string, periodStart time.Time) string {
+	name := customerID + "\x00" + currencyCode + "\x00" + periodStart.UTC().Format(time.RFC3339Nano)
 
 	return uuid.NewSHA1(billIDNamespace, []byte(name)).String()
 }

@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package fees.storage.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// PageToken is the decoded form of a list's next_page_token: where the next page starts, and which filters the
+// listing used. Clients see it only as an opaque string. It is not signed: it holds nothing a caller couldn't
+// already read, and a tampered token can only skip to another position in a listing the caller may see.
+message PageToken {
+  // version is the layout of the token. A token of another version is rejected, so changing the sort order or
+  // these fields can't make an old token silently point somewhere else.
+  uint32 version = 1;
+  // filter_digest identifies the filters of the listing that issued the token. A token presented with different
+  // filters is rejected, so changing filters mid-listing can't silently mix two listings.
+  bytes filter_digest = 2;
+  // after_time is the first sort key of the last row on the previous page: a bill's period_start_at, or a line
+  // item's created_at.
+  google.protobuf.Timestamp after_time = 3;
+  // after_id is the ID of the last row on the previous page, the second sort key.
+  string after_id = 4;
+}

@@ -456,7 +456,7 @@ func newBill(t *testing.T) *feesv1.Bill {
 	t.Helper()
 
 	return &feesv1.Bill{
-		Id:               workflow.BillID(customerID, startTime),
+		Id:               workflow.BillID(customerID, usd, startTime),
 		CustomerId:       customerID,
 		CurrencyCode:     usd,
 		Status:           feesv1.BillStatus_BILL_STATUS_OPEN,
@@ -570,7 +570,7 @@ func lineItem(t *testing.T, key, description string, minorUnits int64) *feesv1.L
 
 	return &feesv1.LineItem{
 		Id:             uuid.Must(uuid.NewV7()).String(),
-		BillId:         workflow.BillID(customerID, startTime),
+		BillId:         workflow.BillID(customerID, usd, startTime),
 		IdempotencyKey: key,
 		Description:    description,
 		Amount:         usdAmount(t, minorUnits),

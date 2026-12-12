@@ -90,7 +90,7 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - USD 0.005 and OMR 1.2345 are rejected; OMR 1.234 is accepted and stored as 1234 baisa.
   - Rounding is the caller's business decision, and our totals stay exact.
 - **Arithmetic:** `google.type.Money` is the type everywhere, but it has no arithmetic. `internal/money` converts an
-  amount to `int64` minor units, adds with overflow checks and converts back. Postgres stores minor units (`BIGINT`)
+  amount to `int64` minor units, adds with overflow checks and converts back. Postgres stores minor units (`bigint`)
   plus the currency code.
   - `float` is rejected: binary rounding errors.
   - `string` decimal is exact but needs decoding everywhere and has no arithmetic.
@@ -103,9 +103,10 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
 
 ## 5. Identity and idempotency (Proposed)
 
-- **Bill ID = UUIDv5 of `(customer_id, period_start)`** under a fixed namespace UUID.
+- **Bill ID = UUIDv5 of `(customer_id, currency_code, period_start)`** under a fixed namespace UUID. The currency is
+  part of it because a customer can hold bills in several currencies for the same period.
   - Opaque: customer IDs never appear in URLs or logs.
-  - Deterministic: the same customer and period always produce the same ID, so the API reaches the workflow without a
+  - Deterministic: the same customer, currency and period always produce the same ID, so the API reaches the workflow without a
     lookup.
   - Considered and rejected: the readable `bill/{customer_id}/{period_start}` (leaks the customer ID), and a random UUID
     (needs a lookup on every add and close, and one-bill-per-period must be enforced elsewhere).
@@ -113,10 +114,12 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   different IDs. That loses idempotent creation and the no-lookup addressing. v7's advantage, index locality on insert,
   barely matters for `bills`: one row per customer per month.
 - **Line item IDs = UUIDv7**, generated in the workflow with a side effect so replay is deterministic. Line items are
-  the high-volume table, so v7 keeps inserts index-local, and its time ordering gives `ListBillLineItems` a natural
-  keyset cursor. Retries are already deduplicated by `idempotency_key`, so line item IDs need no determinism.
+  the high-volume table, so v7 keeps inserts index-local. Retries are already deduplicated by `idempotency_key`, so
+  line item IDs need no determinism.
+  - `ListBillLineItems` orders by `(created_at, id)`, not by ID alone. A v7 ID carries the worker's wall clock, which
+    can run behind on another worker; `created_at` is `workflow.Now`, which never goes back within a bill.
 - **Workflow ID = `bill-{bill_id}`**, with reuse policy *reject duplicate*. That enforces at most one bill per customer
-  per period. A repeated CreateBill returns `ALREADY_EXISTS` (409) carrying the existing bill ID.
+  per currency per period. A repeated CreateBill returns `ALREADY_EXISTS` (409) carrying the existing bill ID.
 - **The `Initialise` Update is idempotent.** It stores the bill only the first time and reports `Created`. A CreateBill
   retried after a lost reply reaches the same workflow, gets `Created = false`, and answers `ALREADY_EXISTS` with the
   bill ID, rather than failing because the workflow already exists.
@@ -166,9 +169,11 @@ CreateBill uses Temporal's Update-with-Start. It starts the workflow and waits o
 1. The Update validator rejects a closed bill, a currency mismatch or bad precision. Nothing is written.
 2. The handler takes a workflow mutex, so line items for one bill are recorded strictly one at a time.
 3. It runs `RecordLineItem`, which in one Postgres transaction:
-   - inserts the item with `ON CONFLICT (bill_id, idempotency_key) DO NOTHING`;
-   - sets the bill's total and line item count, guarded by `WHERE line_item_count < $new_count`. The count rises with
-     every accepted item, so it doubles as the version: no separate `version` column.
+   - upserts the item on `(bill_id, idempotency_key)`, replacing any row already stored under that key with the
+     workflow's version (see orphan rows below);
+   - sets the bill's total and line item count, guarded by `where line_item_count <= $new_count`. The count rises with
+     every accepted item, so it doubles as the version: no separate `version` column. Equal counts are allowed so the
+     workflow's write replaces an orphan's.
 4. Only after the activity succeeds does the handler add the item to the workflow state and reply.
 
 Why save first, then update the workflow:
@@ -181,7 +186,7 @@ Why save first, then update the workflow:
   in-memory add.
 
 The activity retries briefly. If Postgres stays unreachable, the Update fails with `UNAVAILABLE` (503) and the workflow
-state is unchanged. The client retries with the same idempotency key, and the duplicate insert is a no-op.
+state is unchanged. The client retries with the same idempotency key, and the upsert rewrites the same row.
 
 ### Trade-offs (documented in the README)
 
@@ -192,7 +197,9 @@ state is unchanged. The client retries with the same idempotency key, and the du
 - **Orphan rows:** a row can be committed while the activity's reply is lost and the Update then fails. If the client
   never retries, Postgres holds an item the workflow doesn't. At close, `FinaliseBill` writes the workflow's
   authoritative item set and deletes rows outside it, so the invoice always equals the workflow. Before close, such a
-  row can appear in reads; the README names this as a known edge.
+  row can appear in reads, and the stored total can include it; the README names this as a known edge.
+  - If the client does retry, the workflow gives the item a new ID. The upsert must replace the orphan with that
+    version: if it kept the old row, `FinaliseBill` would delete the real item as an orphan.
 
 ### Read path
 
@@ -204,12 +211,40 @@ already there, so there is no projection lag. The workflow Query stays available
 Queries use Encore's own Postgres API (`db.Query`, `db.QueryRow`, `Scan`, `db.Begin`) with `$n` parameters:
 
 - traced by Encore;
-- uses Encore's read and write handles (`db.Read()` / `db.Write()`);
+- uses Encore's write and primary-read handles (`db.Write()` / `db.ReadPrimary()`). Reads use the primary because a
+  replica could lag behind a write the client has already been told about;
 - idiomatic for Encore reviewers.
 
 sqlc was considered and rejected. Encore v2's handle returns its own row types, so sqlc would need a separate `pgxpool`
 from `db.ConnectionString()`, which bypasses Encore's handles and tracing. Repository tests run against `encoretest`'s
-per-test database, which catches SQL errors that sqlc would have caught at compile time.
+per-test database, which catches SQL errors that sqlc would have caught at compile time. They need `encore test`, which
+provisions that database in Docker, so `make test` and CI run the whole suite through it.
+
+### Schema conventions
+
+- Enum columns are `varchar` holding the value's `key` option from `fees/v1/options.proto` (`open`,
+  `period_ended`), read and written through protoreflect. The zero value has no key and is stored as `null`.
+  - Keys survive renaming an enum value, and read well in SQL. Numbers would be opaque, and full names repeat the
+    enum's prefix.
+  - A test checks every non-zero value has a key, unique within its enum.
+- Migrations run on Encore's built-in runner, not a separate tool such as goose or golang-migrate: Encore applies them
+  locally, on deploy and to every `encoretest` database. Files are `NNNNNN_<verb>_<object>.up.sql` with a matching
+  `.down.sql`: sequential, zero-padded to six digits so they sort, one table or change per file.
+- SQL is written in lowercase, keywords and types included, in migrations and in Go.
+- Money is `bigint` minor units plus `currency_code`; timestamps are `timestamptz`; the grace period is `bigint`
+  nanoseconds, exact for a Go `time.Duration`.
+- Page tokens are base64url-encoded `fees.storage.v1.PageToken` messages: a layout version, the last row's sort key
+  (time, then ID) and a digest of the listing's filters. They are not signed: they hold nothing a caller can't
+  already read. A token is `INVALID_ARGUMENT` when:
+  - its version isn't the current one, so a later change to the sort order can't misread old tokens;
+  - it was issued for other filters;
+  - its sort time is missing or its ID isn't a UUID, so a crafted token fails as the caller's error, not the query's.
+- Overlapping periods for one customer are allowed, and nothing stops them. `GetCurrentBill` takes a currency and
+  returns that currency's open bill containing now, preferring the latest period start.
+  - Known gap: two overlapping bills in one currency can charge a customer twice for the same days. Preventing it
+    needs an exclusion constraint, and the workflow would then have to handle a create that fails after it started;
+    that is left to the caller that creates bills.
+
 
 ### Tables and queries
 
@@ -231,7 +266,7 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 | --- | --- | --- |
 | `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. 409 (`ALREADY_EXISTS`) if a bill exists for the period. |
 | `GetBill` | `GET /v1/bills/{bill_id}` | Status, charge status, total, line item count, timestamps. |
-| `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current` | The customer's open bill, so fee producers needn't track bill IDs. 404 if none. |
+| `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current?currency_code=USD` | The customer's open bill in a currency, so fee producers needn't track bill IDs. Latest period start wins on overlap. 404 if none. |
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency, period range. Keyset pagination. |
 | `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update. 400 if closed (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`). |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
@@ -306,12 +341,12 @@ internal/
   service/                         # talks to the Temporal client and repository
   money/                           # exact arithmetic on google.type.Money, currency table
   workflow/                        # bill workflow, activities
-  repository/                      # Postgres queries
+  repository/                      # the fees database, its queries and migrations/
 proto/fees/v1/                     # the public contract
 proto/fees/workflow/v1/            # workflow-only messages: limits, carried state, activity inputs; no service
+proto/fees/storage/v1/             # storage-only messages: the page token; no service
 gen/go/                            # generated protobuf + connect code
 third_party/proto/                 # googleapis + protovalidate files, exported by `make proto-deps`
-migrations/
 docs/
 ```
 
@@ -322,7 +357,7 @@ Code conventions:
   - Workflow-only data lives in `fees.workflow.v1`, which defines no service and is never exposed by the gateway.
   - Temporal's default data converter stores proto messages as ProtoJSON, so workflow history stays readable (enum
     names, not numbers). Proto's field numbering is what lets that history survive later contract changes.
-  - Postgres stores enum values by name.
+  - Postgres stores each enum value's `key` option (see section 7).
   - The one helper layer is `internal/money`, because `google.type.Money` has no arithmetic.
 - Tests are `package x_test` and exercise the exported API only.
 - Interfaces are declared, unexported, in the package that consumes them (`billStore`, `paymentProvider` in
@@ -346,7 +381,7 @@ Code conventions:
   - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, close idempotency, late Update
     rejection, continue-as-new, finalise-before-charge ordering, no state change when `RecordLineItem` fails.
   - Handler and service tests with GoMock.
-  - Repository tests with `encoretest`.
+  - Repository tests with `encoretest`, run through `encore test`.
   - An end-to-end test against the dev server.
 - **Makefile** targets: `proto`, `proto-lint`, `lint`, `test`, `mocks`, `run`, `temporal`.
 - **GitHub Actions**: proto lint and breaking, golangci-lint, tests, generated-code check.

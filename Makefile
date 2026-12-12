@@ -40,7 +40,7 @@ build:
 ## test: run the test suite with the race detector.
 .PHONY: test
 test:
-	go test -race -count=1 ./...
+	encore test go test -race -count=1 ./...
 
 ## lint: run golangci-lint without changing files, as CI does.
 .PHONY: lint
