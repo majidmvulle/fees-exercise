@@ -4,9 +4,14 @@
   "lang": "go",
   "api": {
     "specs": [
-      {"type": "http", "prefix": "/grpc.health.v1.Health", "name": "health"}
+      {"type": "grpc", "protos": "proto"},
+      {"type": "http", "prefix": "/v1", "name": "rest"},
+      {"type": "http", "prefix": "/grpc.health.v1.Health", "name": "health"},
+      {"type": "http", "prefix": "/grpc.reflection.v1.ServerReflection", "name": "reflection"}
     ],
     "expose": [
+      {"gateway": "api", "grpc": ["fees.v1.BillService"]},
+      {"gateway": "api", "path": "/v1/{*rest}"},
       {"gateway": "api", "path": "/grpc.health.v1.Health/{*rest}"}
     ]
   }

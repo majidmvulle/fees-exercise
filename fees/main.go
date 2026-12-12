@@ -1,21 +1,22 @@
-// Package main runs the fees service: the Fees API over gRPC, Connect and REST.
+// Package main runs the fees service: the Fees API over gRPC, gRPC-Web, Connect and REST.
 package main
 
 import (
 	"log/slog"
-	"net/http"
 	"os"
 
-	"connectrpc.com/grpchealth"
 	encore "sdk.encore.dev/v2"
+
+	"github.com/majidmvulle/fees-exercise/fees/internal/handler"
+	"github.com/majidmvulle/fees-exercise/fees/internal/server"
 )
 
-// serviceName is the fully qualified name reported by the gRPC health check.
-const serviceName = "fees.v1.BillService"
-
 func main() {
-	mux := http.NewServeMux()
-	mux.Handle(grpchealth.NewHandler(grpchealth.NewStaticChecker(serviceName)))
+	mux, err := server.NewMux(handler.NewBillHandler())
+	if err != nil {
+		slog.Error("fees service failed to start", "error", err)
+		os.Exit(1)
+	}
 
 	if err := encore.Run(mux); err != nil {
 		slog.Error("fees service stopped", "error", err)
