@@ -24,7 +24,7 @@ Requirements from both briefs:
 | --- | --- | --- |
 | Language | Go 1.27 | Required. |
 | Platform | Encore **v2** (`sdk.encore.dev/v2`) | Current Encore release. Native gRPC spec, generated typed gRPC clients for internal callers, declared `workers` for the Temporal worker. The brief links v1 docs; the README explains the choice. |
-| Contract | Protobuf + buf + protovalidate | Same as brokerbase: one contract, validation at the edge. |
+| Contract | Protobuf + buf + protovalidate | One contract for every transport; requests are validated at the edge. |
 | Transport | connect-go **v1** | One handler serves gRPC, gRPC-Web and Connect. Internal services use gRPC; v1 because Vanguard targets it. |
 | REST | Vanguard transcoding from `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. |
 | Workflows | Temporal Go SDK, `temporal server start-dev` | Temporalite is archived; the CLI dev server replaces it. |
@@ -183,7 +183,7 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 
 ### Tables and queries
 
-- Tables (brokerbase naming): `bills`, `bills_line_items`.
+- Tables: `bills`, `bills_line_items`. Names are plural; a child table starts with its owner's plural name.
 - Queries:
   - `InsertBill`
   - `InsertBillLineItem` (idempotent)
@@ -208,7 +208,8 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
 | `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 Accepted. |
 
-Response messages carry no `bool success` fields; errors are Connect codes (brokerbase rule).
+Response messages carry no `bool success` fields: a Connect error code reports failure, and a successful call is the
+success.
 
 ## 9. Deliberately out of scope
 
@@ -245,20 +246,22 @@ fees/
 docs/
 ```
 
-Brokerbase rules adopted:
+Code conventions:
 
-- Handlers convert proto to and from `internal/models`; services never see proto.
-- Tests are `package x_test` and exercise exported API only.
-- GoMock for collaborators. No test-only production code.
-- Declaration order per brokerbase's AGENTS.md.
-- No `normalize` / `parse` / `map` / `details` names.
+- Handlers convert proto to and from `internal/models`; services never see proto, so the domain doesn't depend on the
+  transport.
+- Tests are `package x_test` and exercise the exported API only.
+- GoMock for collaborators. No test-only production code: tests fake the external boundary instead.
+- Declaration order in each file: constants, variables, interfaces and types, constructors, public functions and
+  methods, private methods, private functions.
+- Names say what they do: no vague `normalize` / `parse` / `map` / `details`.
 
 ## 11. Quality gates (Decided)
 
-- **golangci-lint v2.16.0** (the first release that reads Go 1.27.4 export data), config adapted from brokerbase's
-  `.golangci.yml`. Also enables `errcheck`, `govet`, `staticcheck` and `unused`, and lints test files so `testpackage`
-  applies. Thresholds kept: cyclop 10, gocognit 10,
-  nestif 5, lll 120, varnamelen, wsl_v5, testpackage, exhaustive. No `nolint` suppressions to pass.
+- **golangci-lint v2.16.0**, the first release that reads Go 1.27.4 export data.
+  - Strict thresholds: cyclop 10, gocognit 10, nestif 5, lll 120, plus varnamelen, wsl_v5, testpackage and exhaustive.
+  - `errcheck`, `govet`, `staticcheck` and `unused` are on, and test files are linted so `testpackage` applies.
+  - No `nolint` suppressions to pass.
 - **buf lint** (STANDARD + COMMENTS) and **buf breaking** against `main`.
 - **govulncheck** and `go vet`.
 - **Generated code check**: `buf generate` and `go generate` (mocks) leave no diff.
@@ -268,7 +271,7 @@ Brokerbase rules adopted:
   - Handler and service tests with GoMock.
   - Repository tests with `encoretest`.
   - An end-to-end test against the dev server.
-- **Makefile** targets mirroring brokerbase: `proto`, `proto-lint`, `lint`, `test`, `mocks`, `run`, `temporal`.
+- **Makefile** targets: `proto`, `proto-lint`, `lint`, `test`, `mocks`, `run`, `temporal`.
 - **GitHub Actions**: proto lint and breaking, golangci-lint, tests, generated-code check.
 
 ## 12. Delivery plan
