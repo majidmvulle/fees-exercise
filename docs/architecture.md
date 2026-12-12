@@ -97,6 +97,12 @@ gRPC-Web through the `api` gateway.
     lookup.
   - Considered and rejected: the readable `bill/{customer_id}/{period_start}` (leaks the customer ID), and a random UUID
     (needs a lookup on every add and close, and one-bill-per-period must be enforced elsewhere).
+- **Why not UUIDv7?** v7 is time-ordered and random, so two CreateBill calls for the same customer and period would get
+  different IDs. That loses idempotent creation and the no-lookup addressing. v7's advantage, index locality on insert,
+  barely matters for `bills`: one row per customer per month.
+- **Line item IDs = UUIDv7**, generated in the workflow with a side effect so replay is deterministic. Line items are
+  the high-volume table, so v7 keeps inserts index-local, and its time ordering gives `ListBillLineItems` a natural
+  keyset cursor. Retries are already deduplicated by `idempotency_key`, so line item IDs need no determinism.
 - **Workflow ID = `bill-{bill_id}`**, with reuse policy *reject duplicate*. That enforces at most one bill per customer
   per period. A repeated CreateBill returns `ALREADY_EXISTS` (409) carrying the existing bill ID.
 - **Line items carry a client-supplied `idempotency_key`.** The workflow keeps a set of seen keys, so a retried Update
@@ -135,6 +141,15 @@ CreateBill uses Temporal's Update-with-Start. It starts the workflow and waits o
    - sets the bill's total and `version`, guarded by `WHERE version < $new_version`.
 4. Only after the activity succeeds does the handler add the item to the workflow state and reply.
 
+Why save first, then update the workflow:
+
+- **Failure leaves nothing to undo.** Temporal does not roll back workflow memory when an Update handler returns an
+  error. If the item were added first and the save then failed, the handler would have to remove it by hand.
+- **No phantom items.** A workflow Query, or the close path, never sees an item that might still fail to persist.
+- **Acceptance is still decided up front.** The validator has already accepted the item. A close signal that arrives
+  mid-save waits for in-flight handlers (`workflow.AllHandlersFinished`), so it cannot slip between the save and the
+  in-memory add.
+
 The activity retries briefly. If Postgres stays unreachable, the Update fails with `UNAVAILABLE` (503) and the workflow
 state is unchanged. The client retries with the same idempotency key, and the duplicate insert is a no-op.
 
@@ -154,13 +169,17 @@ state is unchanged. The client retries with the same idempotency key, and the du
 All reads (GetBill, GetCurrentBill, ListBills, ListBillLineItems) come from Postgres. Every acknowledged change is
 already there, so there is no projection lag. The workflow Query stays available for debugging.
 
-### Database access (open)
+### Database access (Decided)
 
-- **Encore's `db.Query` / `Scan`:** traced by Encore and idiomatic for Encore. Recommended.
-- **sqlc over a `pgxpool` from `db.ConnectionString()`:** checked at compile time, but untraced without `otelpgx`, and
-  it bypasses Encore's read and write handles.
+Queries use Encore's own Postgres API (`db.Query`, `db.QueryRow`, `Scan`, `db.Begin`) with `$n` parameters:
 
-Encore v2's handle returns its own row types, so sqlc cannot sit on it directly.
+- traced by Encore;
+- uses Encore's read and write handles (`db.Read()` / `db.Write()`);
+- idiomatic for Encore reviewers.
+
+sqlc was considered and rejected. Encore v2's handle returns its own row types, so sqlc would need a separate `pgxpool`
+from `db.ConnectionString()`, which bypasses Encore's handles and tracing. Repository tests run against `encoretest`'s
+per-test database, which catches SQL errors that sqlc would have caught at compile time.
 
 ### Tables and queries
 
