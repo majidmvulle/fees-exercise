@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -17,6 +18,12 @@ var (
 	ErrAmountOverflow    = errors.New("amount is too large")
 	ErrCurrencyMismatch  = errors.New("currencies differ")
 )
+
+// moneyJSON is Money's JSON form, used when money crosses a process boundary such as a Temporal payload.
+type moneyJSON struct {
+	MinorUnits int64    `json:"minor_units"`
+	Currency   Currency `json:"currency"`
+}
 
 // Money is an exact amount in one currency, held as a count of the currency's minor units (cents, tetri, baisa).
 // Its zero value has no currency; build one with NewMoney or MoneyFromUnitsAndNanos.
@@ -129,6 +136,40 @@ func checkDecimalParts(units int64, nanos int32) error {
 	if (units > 0 && nanos < 0) || (units < 0 && nanos > 0) {
 		return fmt.Errorf("%w: units %d, nanos %d", ErrMixedSigns, units, nanos)
 	}
+
+	return nil
+}
+
+// MarshalJSON encodes the amount as its minor units and currency code.
+func (m Money) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(moneyJSON{MinorUnits: m.minorUnits, Currency: m.currency})
+	if err != nil {
+		return nil, fmt.Errorf("encoding money: %w", err)
+	}
+
+	return data, nil
+}
+
+// UnmarshalJSON decodes an amount encoded by MarshalJSON. A zero value with no currency decodes to the zero Money;
+// any other unsupported currency is rejected.
+func (m *Money) UnmarshalJSON(data []byte) error {
+	var decoded moneyJSON
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return fmt.Errorf("decoding money: %w", err)
+	}
+
+	if decoded.Currency == "" && decoded.MinorUnits == 0 {
+		*m = Money{}
+
+		return nil
+	}
+
+	money, err := NewMoney(decoded.MinorUnits, decoded.Currency)
+	if err != nil {
+		return err
+	}
+
+	*m = money
 
 	return nil
 }
