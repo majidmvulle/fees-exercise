@@ -255,7 +255,9 @@ Brokerbase rules adopted:
 
 ## 11. Quality gates (Decided)
 
-- **golangci-lint v2**, config adapted from brokerbase's `.golangci.yml`. Thresholds kept: cyclop 10, gocognit 10,
+- **golangci-lint v2.16.0** (the first release that reads Go 1.27.4 export data), config adapted from brokerbase's
+  `.golangci.yml`. Also enables `errcheck`, `govet`, `staticcheck` and `unused`, and lints test files so `testpackage`
+  applies. Thresholds kept: cyclop 10, gocognit 10,
   nestif 5, lll 120, varnamelen, wsl_v5, testpackage, exhaustive. No `nolint` suppressions to pass.
 - **buf lint** (STANDARD + COMMENTS) and **buf breaking** against `main`.
 - **govulncheck** and `go vet`.
@@ -275,8 +277,9 @@ Branches `<type>/<short-description>` off `main`, one PR per milestone, rebase-m
 visible. Every commit builds and passes lint and tests.
 
 1. `docs/architecture-plan`: this document.
-2. `chore/scaffold`: Encore v2 app, gateway, Makefile, golangci, buf config, CI workflows.
-3. `feat/proto-contract`: protos for section 8 (after approval).
+2. `chore/scaffold`: Encore v2 app, gateway, Makefile, golangci, CI workflows.
+3. `feat/proto-contract`: protos for section 8, buf config, gRPC reflection, proto CI job. buf rejects a module with no
+   `.proto` files, so its config lands with the first proto.
 4. `feat/money`: Money model, currency table, `google.type.Money` conversion, overflow-checked arithmetic, tests.
 5. `feat/bill-workflow`: workflow, Update, Signal, timer, activities, testsuite tests.
 6. `feat/bill-storage`: migrations, queries, record and finalise activities, tests.
