@@ -6,19 +6,28 @@ import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "google/type/money.proto";
 
-// BillStatus is a bill's position in its lifecycle. Transitions only move forward:
-// OPEN -> CLOSED -> CHARGED or CHARGE_FAILED.
+// BillStatus is a bill's position in its lifecycle: OPEN, then CLOSED for good. What happened to the payment is
+// ChargeStatus, which is independent: a charged bill is still a closed bill.
 enum BillStatus {
   // BILL_STATUS_UNSPECIFIED is the zero value; it never describes a stored bill.
   BILL_STATUS_UNSPECIFIED = 0;
   // BILL_STATUS_OPEN accepts line items.
   BILL_STATUS_OPEN = 1;
-  // BILL_STATUS_CLOSED has frozen line items and a fixed total, and is being charged.
+  // BILL_STATUS_CLOSED has frozen line items and a fixed total.
   BILL_STATUS_CLOSED = 2;
-  // BILL_STATUS_CHARGED has been paid.
-  BILL_STATUS_CHARGED = 3;
-  // BILL_STATUS_CHARGE_FAILED could not be charged after all retries.
-  BILL_STATUS_CHARGE_FAILED = 4;
+}
+
+// ChargeStatus is the outcome of charging a closed bill's total. Transitions only move forward:
+// PENDING -> SUCCEEDED or FAILED.
+enum ChargeStatus {
+  // CHARGE_STATUS_UNSPECIFIED is the zero value, used while a bill is open and nothing is due yet.
+  CHARGE_STATUS_UNSPECIFIED = 0;
+  // CHARGE_STATUS_PENDING means the bill is closed and the charge is waiting or being retried.
+  CHARGE_STATUS_PENDING = 1;
+  // CHARGE_STATUS_SUCCEEDED means the total was charged.
+  CHARGE_STATUS_SUCCEEDED = 2;
+  // CHARGE_STATUS_FAILED means the charge still failed after every retry.
+  CHARGE_STATUS_FAILED = 3;
 }
 
 // CloseReason records what closed a bill.
@@ -39,7 +48,7 @@ message Bill {
   string customer_id = 2;
   // currency_code is the ISO 4217 code every line item on the bill must use: GEL, USD or OMR.
   string currency_code = 3;
-  // status is the bill's lifecycle state.
+  // status is the bill's lifecycle state: open or closed.
   BillStatus status = 4;
   // period_start_at is the inclusive start of the billing period.
   google.protobuf.Timestamp period_start_at = 5;
@@ -57,8 +66,10 @@ message Bill {
   google.protobuf.Timestamp created_at = 11;
   // closed_at is when the bill stopped accepting line items; unset while it is open.
   google.protobuf.Timestamp closed_at = 12;
-  // charged_at is when the charge succeeded; set only when status is BILL_STATUS_CHARGED.
-  google.protobuf.Timestamp charged_at = 13;
+  // charge_status is the outcome of charging the total; unspecified while the bill is open.
+  ChargeStatus charge_status = 13;
+  // charge_completed_at is when the charge succeeded or finally failed; unset while it is unspecified or pending.
+  google.protobuf.Timestamp charge_completed_at = 14;
 }
 
 // LineItem is one fee accrued on a bill.

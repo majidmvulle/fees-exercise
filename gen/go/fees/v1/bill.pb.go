@@ -24,8 +24,8 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// BillStatus is a bill's position in its lifecycle. Transitions only move forward:
-// OPEN -> CLOSED -> CHARGED or CHARGE_FAILED.
+// BillStatus is a bill's position in its lifecycle: OPEN, then CLOSED for good. What happened to the payment is
+// ChargeStatus, which is independent: a charged bill is still a closed bill.
 type BillStatus int32
 
 const (
@@ -33,12 +33,8 @@ const (
 	BillStatus_BILL_STATUS_UNSPECIFIED BillStatus = 0
 	// BILL_STATUS_OPEN accepts line items.
 	BillStatus_BILL_STATUS_OPEN BillStatus = 1
-	// BILL_STATUS_CLOSED has frozen line items and a fixed total, and is being charged.
+	// BILL_STATUS_CLOSED has frozen line items and a fixed total.
 	BillStatus_BILL_STATUS_CLOSED BillStatus = 2
-	// BILL_STATUS_CHARGED has been paid.
-	BillStatus_BILL_STATUS_CHARGED BillStatus = 3
-	// BILL_STATUS_CHARGE_FAILED could not be charged after all retries.
-	BillStatus_BILL_STATUS_CHARGE_FAILED BillStatus = 4
 )
 
 // Enum value maps for BillStatus.
@@ -47,15 +43,11 @@ var (
 		0: "BILL_STATUS_UNSPECIFIED",
 		1: "BILL_STATUS_OPEN",
 		2: "BILL_STATUS_CLOSED",
-		3: "BILL_STATUS_CHARGED",
-		4: "BILL_STATUS_CHARGE_FAILED",
 	}
 	BillStatus_value = map[string]int32{
-		"BILL_STATUS_UNSPECIFIED":   0,
-		"BILL_STATUS_OPEN":          1,
-		"BILL_STATUS_CLOSED":        2,
-		"BILL_STATUS_CHARGED":       3,
-		"BILL_STATUS_CHARGE_FAILED": 4,
+		"BILL_STATUS_UNSPECIFIED": 0,
+		"BILL_STATUS_OPEN":        1,
+		"BILL_STATUS_CLOSED":      2,
 	}
 )
 
@@ -84,6 +76,64 @@ func (x BillStatus) Number() protoreflect.EnumNumber {
 // Deprecated: Use BillStatus.Descriptor instead.
 func (BillStatus) EnumDescriptor() ([]byte, []int) {
 	return file_fees_v1_bill_proto_rawDescGZIP(), []int{0}
+}
+
+// ChargeStatus is the outcome of charging a closed bill's total. Transitions only move forward:
+// PENDING -> SUCCEEDED or FAILED.
+type ChargeStatus int32
+
+const (
+	// CHARGE_STATUS_UNSPECIFIED is the zero value, used while a bill is open and nothing is due yet.
+	ChargeStatus_CHARGE_STATUS_UNSPECIFIED ChargeStatus = 0
+	// CHARGE_STATUS_PENDING means the bill is closed and the charge is waiting or being retried.
+	ChargeStatus_CHARGE_STATUS_PENDING ChargeStatus = 1
+	// CHARGE_STATUS_SUCCEEDED means the total was charged.
+	ChargeStatus_CHARGE_STATUS_SUCCEEDED ChargeStatus = 2
+	// CHARGE_STATUS_FAILED means the charge still failed after every retry.
+	ChargeStatus_CHARGE_STATUS_FAILED ChargeStatus = 3
+)
+
+// Enum value maps for ChargeStatus.
+var (
+	ChargeStatus_name = map[int32]string{
+		0: "CHARGE_STATUS_UNSPECIFIED",
+		1: "CHARGE_STATUS_PENDING",
+		2: "CHARGE_STATUS_SUCCEEDED",
+		3: "CHARGE_STATUS_FAILED",
+	}
+	ChargeStatus_value = map[string]int32{
+		"CHARGE_STATUS_UNSPECIFIED": 0,
+		"CHARGE_STATUS_PENDING":     1,
+		"CHARGE_STATUS_SUCCEEDED":   2,
+		"CHARGE_STATUS_FAILED":      3,
+	}
+)
+
+func (x ChargeStatus) Enum() *ChargeStatus {
+	p := new(ChargeStatus)
+	*p = x
+	return p
+}
+
+func (x ChargeStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ChargeStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_fees_v1_bill_proto_enumTypes[1].Descriptor()
+}
+
+func (ChargeStatus) Type() protoreflect.EnumType {
+	return &file_fees_v1_bill_proto_enumTypes[1]
+}
+
+func (x ChargeStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ChargeStatus.Descriptor instead.
+func (ChargeStatus) EnumDescriptor() ([]byte, []int) {
+	return file_fees_v1_bill_proto_rawDescGZIP(), []int{1}
 }
 
 // CloseReason records what closed a bill.
@@ -123,11 +173,11 @@ func (x CloseReason) String() string {
 }
 
 func (CloseReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_fees_v1_bill_proto_enumTypes[1].Descriptor()
+	return file_fees_v1_bill_proto_enumTypes[2].Descriptor()
 }
 
 func (CloseReason) Type() protoreflect.EnumType {
-	return &file_fees_v1_bill_proto_enumTypes[1]
+	return &file_fees_v1_bill_proto_enumTypes[2]
 }
 
 func (x CloseReason) Number() protoreflect.EnumNumber {
@@ -136,7 +186,7 @@ func (x CloseReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CloseReason.Descriptor instead.
 func (CloseReason) EnumDescriptor() ([]byte, []int) {
-	return file_fees_v1_bill_proto_rawDescGZIP(), []int{1}
+	return file_fees_v1_bill_proto_rawDescGZIP(), []int{2}
 }
 
 // Bill accrues one customer's fees for one billing period, in one currency.
@@ -148,7 +198,7 @@ type Bill struct {
 	CustomerId string `protobuf:"bytes,2,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
 	// currency_code is the ISO 4217 code every line item on the bill must use: GEL, USD or OMR.
 	CurrencyCode string `protobuf:"bytes,3,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
-	// status is the bill's lifecycle state.
+	// status is the bill's lifecycle state: open or closed.
 	Status BillStatus `protobuf:"varint,4,opt,name=status,proto3,enum=fees.v1.BillStatus" json:"status,omitempty"`
 	// period_start_at is the inclusive start of the billing period.
 	PeriodStartAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=period_start_at,json=periodStartAt,proto3" json:"period_start_at,omitempty"`
@@ -166,10 +216,12 @@ type Bill struct {
 	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	// closed_at is when the bill stopped accepting line items; unset while it is open.
 	ClosedAt *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=closed_at,json=closedAt,proto3" json:"closed_at,omitempty"`
-	// charged_at is when the charge succeeded; set only when status is BILL_STATUS_CHARGED.
-	ChargedAt     *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=charged_at,json=chargedAt,proto3" json:"charged_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// charge_status is the outcome of charging the total; unspecified while the bill is open.
+	ChargeStatus ChargeStatus `protobuf:"varint,13,opt,name=charge_status,json=chargeStatus,proto3,enum=fees.v1.ChargeStatus" json:"charge_status,omitempty"`
+	// charge_completed_at is when the charge succeeded or finally failed; unset while it is unspecified or pending.
+	ChargeCompletedAt *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=charge_completed_at,json=chargeCompletedAt,proto3" json:"charge_completed_at,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Bill) Reset() {
@@ -286,9 +338,16 @@ func (x *Bill) GetClosedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-func (x *Bill) GetChargedAt() *timestamppb.Timestamp {
+func (x *Bill) GetChargeStatus() ChargeStatus {
 	if x != nil {
-		return x.ChargedAt
+		return x.ChargeStatus
+	}
+	return ChargeStatus_CHARGE_STATUS_UNSPECIFIED
+}
+
+func (x *Bill) GetChargeCompletedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ChargeCompletedAt
 	}
 	return nil
 }
@@ -388,7 +447,7 @@ var File_fees_v1_bill_proto protoreflect.FileDescriptor
 
 const file_fees_v1_bill_proto_rawDesc = "" +
 	"\n" +
-	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\x90\x05\n" +
+	"\x12fees/v1/bill.proto\x12\afees.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\xdd\x05\n" +
 	"\x04Bill\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1f\n" +
 	"\vcustomer_id\x18\x02 \x01(\tR\n" +
@@ -404,9 +463,9 @@ const file_fees_v1_bill_proto_rawDesc = "" +
 	" \x01(\x0e2\x14.fees.v1.CloseReasonR\vcloseReason\x129\n" +
 	"\n" +
 	"created_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x127\n" +
-	"\tclosed_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\bclosedAt\x129\n" +
-	"\n" +
-	"charged_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tchargedAt\"\xe5\x01\n" +
+	"\tclosed_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\bclosedAt\x12:\n" +
+	"\rcharge_status\x18\r \x01(\x0e2\x15.fees.v1.ChargeStatusR\fchargeStatus\x12J\n" +
+	"\x13charge_completed_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x11chargeCompletedAt\"\xe5\x01\n" +
 	"\bLineItem\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\abill_id\x18\x02 \x01(\tR\x06billId\x12'\n" +
@@ -414,14 +473,17 @@ const file_fees_v1_bill_proto_rawDesc = "" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12*\n" +
 	"\x06amount\x18\x05 \x01(\v2\x12.google.type.MoneyR\x06amount\x129\n" +
 	"\n" +
-	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt*\x8f\x01\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt*W\n" +
 	"\n" +
 	"BillStatus\x12\x1b\n" +
 	"\x17BILL_STATUS_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10BILL_STATUS_OPEN\x10\x01\x12\x16\n" +
-	"\x12BILL_STATUS_CLOSED\x10\x02\x12\x17\n" +
-	"\x13BILL_STATUS_CHARGED\x10\x03\x12\x1d\n" +
-	"\x19BILL_STATUS_CHARGE_FAILED\x10\x04*f\n" +
+	"\x12BILL_STATUS_CLOSED\x10\x02*\x7f\n" +
+	"\fChargeStatus\x12\x1d\n" +
+	"\x19CHARGE_STATUS_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15CHARGE_STATUS_PENDING\x10\x01\x12\x1b\n" +
+	"\x17CHARGE_STATUS_SUCCEEDED\x10\x02\x12\x18\n" +
+	"\x14CHARGE_STATUS_FAILED\x10\x03*f\n" +
 	"\vCloseReason\x12\x1c\n" +
 	"\x18CLOSE_REASON_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16CLOSE_REASON_REQUESTED\x10\x01\x12\x1d\n" +
@@ -440,34 +502,36 @@ func file_fees_v1_bill_proto_rawDescGZIP() []byte {
 	return file_fees_v1_bill_proto_rawDescData
 }
 
-var file_fees_v1_bill_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_fees_v1_bill_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_fees_v1_bill_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_fees_v1_bill_proto_goTypes = []any{
 	(BillStatus)(0),               // 0: fees.v1.BillStatus
-	(CloseReason)(0),              // 1: fees.v1.CloseReason
-	(*Bill)(nil),                  // 2: fees.v1.Bill
-	(*LineItem)(nil),              // 3: fees.v1.LineItem
-	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 5: google.protobuf.Duration
-	(*money.Money)(nil),           // 6: google.type.Money
+	(ChargeStatus)(0),             // 1: fees.v1.ChargeStatus
+	(CloseReason)(0),              // 2: fees.v1.CloseReason
+	(*Bill)(nil),                  // 3: fees.v1.Bill
+	(*LineItem)(nil),              // 4: fees.v1.LineItem
+	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 6: google.protobuf.Duration
+	(*money.Money)(nil),           // 7: google.type.Money
 }
 var file_fees_v1_bill_proto_depIdxs = []int32{
 	0,  // 0: fees.v1.Bill.status:type_name -> fees.v1.BillStatus
-	4,  // 1: fees.v1.Bill.period_start_at:type_name -> google.protobuf.Timestamp
-	4,  // 2: fees.v1.Bill.period_end_at:type_name -> google.protobuf.Timestamp
-	5,  // 3: fees.v1.Bill.close_grace_period:type_name -> google.protobuf.Duration
-	6,  // 4: fees.v1.Bill.total:type_name -> google.type.Money
-	1,  // 5: fees.v1.Bill.close_reason:type_name -> fees.v1.CloseReason
-	4,  // 6: fees.v1.Bill.created_at:type_name -> google.protobuf.Timestamp
-	4,  // 7: fees.v1.Bill.closed_at:type_name -> google.protobuf.Timestamp
-	4,  // 8: fees.v1.Bill.charged_at:type_name -> google.protobuf.Timestamp
-	6,  // 9: fees.v1.LineItem.amount:type_name -> google.type.Money
-	4,  // 10: fees.v1.LineItem.created_at:type_name -> google.protobuf.Timestamp
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	5,  // 1: fees.v1.Bill.period_start_at:type_name -> google.protobuf.Timestamp
+	5,  // 2: fees.v1.Bill.period_end_at:type_name -> google.protobuf.Timestamp
+	6,  // 3: fees.v1.Bill.close_grace_period:type_name -> google.protobuf.Duration
+	7,  // 4: fees.v1.Bill.total:type_name -> google.type.Money
+	2,  // 5: fees.v1.Bill.close_reason:type_name -> fees.v1.CloseReason
+	5,  // 6: fees.v1.Bill.created_at:type_name -> google.protobuf.Timestamp
+	5,  // 7: fees.v1.Bill.closed_at:type_name -> google.protobuf.Timestamp
+	1,  // 8: fees.v1.Bill.charge_status:type_name -> fees.v1.ChargeStatus
+	5,  // 9: fees.v1.Bill.charge_completed_at:type_name -> google.protobuf.Timestamp
+	7,  // 10: fees.v1.LineItem.amount:type_name -> google.type.Money
+	5,  // 11: fees.v1.LineItem.created_at:type_name -> google.protobuf.Timestamp
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_fees_v1_bill_proto_init() }
@@ -480,7 +544,7 @@ func file_fees_v1_bill_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_fees_v1_bill_proto_rawDesc), len(file_fees_v1_bill_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
