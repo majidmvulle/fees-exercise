@@ -25,8 +25,8 @@ Requirements from both briefs:
 | Language | Go 1.27 | Required. |
 | Platform | Encore **v2** (`sdk.encore.dev/v2`) | Current Encore release. Native gRPC spec, generated typed gRPC clients for internal callers, declared `workers` for the Temporal worker. The brief links v1 docs; the README explains the choice. |
 | Contract | Protobuf + buf + protovalidate | One contract for every transport; requests are validated at the edge. |
-| Transport | connect-go **v1** | One handler serves gRPC, gRPC-Web and Connect. Internal services use gRPC; v1 because Vanguard targets it. |
-| REST | Vanguard transcoding from `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. |
+| Transport | connect-go **v2** | One server answers gRPC, gRPC-Web and Connect. Internal services use gRPC. v2 because Vanguard, health, reflection and validation all moved to it. |
+| REST | Vanguard v0.6, driven by `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. Successful REST calls always return 200 (no per-route 201/202). |
 | Workflows | Temporal Go SDK, `temporal server start-dev` | Temporalite is archived; the CLI dev server replaces it. |
 | Database | Encore-managed Postgres | Mirror of bill state, written before each acknowledgement. See section 7. |
 
@@ -52,12 +52,13 @@ gRPC-Web through the `api` gateway.
 
 - **AddLineItem is a Temporal Update: synchronous request/response.** The API blocks while the workflow's validator and
   handler run, then returns the created line item or a rejection:
-  - closed bill: `FAILED_PRECONDITION` (HTTP 409);
+  - closed bill: `FAILED_PRECONDITION`, the correct gRPC code; over REST that is HTTP 400 under the standard
+    Connect/Google mapping, not 409;
   - currency mismatch or sub-minor precision: `INVALID_ARGUMENT` (HTTP 400);
   - no worker available, or Postgres unreachable, before the deadline: `UNAVAILABLE` (HTTP 503), never a false
     success. The client retries with the same idempotency key.
 - **Closing is a Temporal Signal: asynchronous.** The brief asks for signals ("signalling that the end of the month has
-  been reached"). The API returns 202 Accepted and the invoice is read with GetBill. Charging is asynchronous anyway, so
+  been reached"). The API returns as soon as the signal is delivered (HTTP 200 over REST) and the invoice is read with GetBill. Charging is asynchronous anyway, so
   clients already read the bill to see `CHARGED`.
 - **Backstop timer.** A durable timer at `period_end + grace` closes the bill if no signal arrives, for example when the
   scheduler that should send it has failed. Close is idempotent: the first trigger wins and later ones are no-ops.
@@ -200,13 +201,13 @@ per-test database, which catches SQL errors that sqlc would have caught at compi
 
 | RPC | REST | Semantics |
 | --- | --- | --- |
-| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. 201, or 409 if a bill exists for the period. |
+| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. 409 (`ALREADY_EXISTS`) if a bill exists for the period. |
 | `GetBill` | `GET /v1/bills/{bill_id}` | Status, total, line item count, timestamps. |
 | `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current` | The customer's open bill, so fee producers needn't track bill IDs. 404 if none. |
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency, period range. Keyset pagination. |
-| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; 201, 409 if closed, 400 on currency or precision errors. |
+| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update. 400 if closed (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`). |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
-| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 Accepted. |
+| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; returns once delivered. |
 
 Response messages carry no `bool success` fields: a Connect error code reports failure, and a successful call is the
 success.
@@ -224,17 +225,20 @@ Omitted to keep the exercise focused. Each would be required before production.
 - **Audit trail.** Line items don't record which service or user added them.
 - **Real payment provider, FX, credits and refunds, tax.**
 
-## 10. Repository layout (Proposed)
+## 10. Repository layout
 
 ```text
-encore.app.json
+encore.app.json                    # app-level proto import root: third_party/proto
+buf.yaml, buf.gen.yaml             # buf module at fees/proto
 gateway/encore.gateway.json        # "api" gateway
-proto/                             # buf.yaml, buf.gen.yaml, api/fees/v1/*.proto
 gen/go/                            # generated protobuf + connect code
+third_party/proto/                 # googleapis + protovalidate files, exported by `make proto-deps`
 fees/
   encore.service.json              # grpc spec + http /v1 prefix (Vanguard), worker "temporal"
   fees.config.toml                 # default close grace period, Temporal address, task queue
-  main.go                          # connect + vanguard mux, encore.Run
+  proto/fees/v1/                   # the contract; Encore requires a service's protos inside it
+  main.go                          # encore.Run
+  internal/server/                 # one connect server: connecthttp + Vanguard, validation, health, reflection
   cmd/worker/main.go               # Temporal worker (Encore worker)
   internal/config/
   internal/handler/                # proto <-> models, no business logic
