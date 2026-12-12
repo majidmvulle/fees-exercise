@@ -68,6 +68,13 @@ func NewBillHandler(
 func (h *BillHandler) CreateBill(
 	ctx context.Context, request *feesv1.CreateBillRequest,
 ) (*feesv1.CreateBillResponse, error) {
+	if !wholeMicroseconds(request.GetPeriodStartAt()) || !wholeMicroseconds(request.GetPeriodEndAt()) {
+		// Storage keeps microseconds. A finer timestamp would be stored rounded, and a repeat of the request would no
+		// longer match the stored bill.
+		return nil, newError(connect.CodeInvalidArgument, ReasonInvalidPeriod,
+			"period timestamps must be whole microseconds", nil)
+	}
+
 	settings := h.settings()
 	wanted := h.newBill(request, settings)
 
@@ -252,6 +259,11 @@ func (h *BillHandler) notRunning(ctx context.Context, billID string, ifClosed *c
 	}
 
 	return nil
+}
+
+// wholeMicroseconds reports whether t has no precision finer than a microsecond.
+func wholeMicroseconds(t *timestamppb.Timestamp) bool {
+	return t.GetNanos()%int32(time.Microsecond) == 0
 }
 
 // existingBill answers a CreateBill for a bill that already exists: with the bill if the request matches it, or

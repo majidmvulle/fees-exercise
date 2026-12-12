@@ -31,6 +31,7 @@ const (
 	ReasonIdempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED"
 	ReasonTooManyLineItems     = "TOO_MANY_LINE_ITEMS"
 	ReasonInvalidPageToken     = "INVALID_PAGE_TOKEN"
+	ReasonInvalidPeriod        = "INVALID_PERIOD"
 	ReasonStorageUnavailable   = "STORAGE_UNAVAILABLE"
 	ReasonWorkflowUnavailable  = "WORKFLOW_UNAVAILABLE"
 )

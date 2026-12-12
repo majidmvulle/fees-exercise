@@ -309,6 +309,7 @@ own `buf.validate.Violations` detail instead.
 | `INVALID_LINE_ITEM` | `INVALID_ARGUMENT` (400) | currency mismatch, sub-minor precision, total overflow |
 | `IDEMPOTENCY_KEY_REUSED` | `ALREADY_EXISTS` (409) | the key was used for a different line item |
 | `TOO_MANY_LINE_ITEMS` | `RESOURCE_EXHAUSTED` (429) | the bill reached its line item limit |
+| `INVALID_PERIOD` | `INVALID_ARGUMENT` (400) | a period timestamp finer than a microsecond, which Postgres can't store |
 | `INVALID_PAGE_TOKEN` | `INVALID_ARGUMENT` (400) | a token from another query, or tampered with |
 | `BILL_NOT_READY` | `UNAVAILABLE` (503) | the bill's workflow has not stored it yet; retry |
 | `STORAGE_UNAVAILABLE` | `UNAVAILABLE` (503) | Postgres failed while a caller waited; retry |

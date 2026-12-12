@@ -107,6 +107,17 @@ func TestCreateBill_AConflictingRequestIsAlreadyExists(t *testing.T) {
 	}
 }
 
+func TestCreateBill_RejectsSubMicrosecondPeriods(t *testing.T) {
+	t.Parallel()
+
+	request := createRequest(nil)
+	request.PeriodEndAt = timestamppb.New(periodEnd.Add(time.Nanosecond))
+
+	// No expectations: the request is rejected before the store or a workflow is asked.
+	_, err := newHandlerTest(t).handler.CreateBill(t.Context(), request)
+	assertError(t, err, connect.CodeInvalidArgument, handler.ReasonInvalidPeriod)
+}
+
 func TestCreateBill_ARaceWithAnotherCreateIsResolvedByTheWorkflow(t *testing.T) {
 	t.Parallel()
 
