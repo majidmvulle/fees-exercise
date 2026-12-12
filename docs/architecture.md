@@ -325,7 +325,10 @@ Code conventions:
   - Postgres stores enum values by name.
   - The one helper layer is `internal/money`, because `google.type.Money` has no arithmetic.
 - Tests are `package x_test` and exercise the exported API only.
-- GoMock for collaborators. No test-only production code: tests fake the external boundary instead.
+- Interfaces are declared, unexported, in the package that consumes them (`billStore`, `paymentProvider` in
+  `internal/workflow`). Implementations elsewhere satisfy them implicitly and never import them.
+- GoMock for collaborators, generated in source mode into the `_test` package, so mocks stay out of the build and tests
+  still use only the exported API. No test-only production code: tests fake the external boundary instead.
 - Declaration order in each file: constants, variables, interfaces and types, constructors, public functions and
   methods, private methods, private functions.
 - Names say what they do: no vague `normalize` / `parse` / `map` / `details`.
