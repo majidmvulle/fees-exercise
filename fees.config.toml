@@ -1,0 +1,19 @@
+# Settings of the fees service, read through internal/config. Values here apply in every environment; Encore merges
+# fees.<environment>.config.toml on top, and fees.user.config.toml for your own `encore run`.
+
+# Grace period after a period ends before an unclosed bill closes itself, when CreateBill doesn't set one.
+default_close_grace_period = "24h"
+
+# Most line items one bill accepts. Fixed into each bill when it is created.
+max_line_items = 5000
+
+# How long a failing charge is retried before the bill is marked FAILED. Short, so demos see the outcome quickly.
+charge_retry_window = "2m"
+
+# Longest the API waits for a bill workflow to answer before replying UNAVAILABLE.
+workflow_timeout = "10s"
+
+[temporal]
+host_port = "localhost:7233"
+namespace = "default"
+task_queue = "bills"
