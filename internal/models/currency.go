@@ -5,6 +5,8 @@ package models
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 )
 
 // Supported currencies. Adding one is one entry in minorUnitExponents.
@@ -33,10 +35,15 @@ type Currency string
 func CurrencyFromCode(code string) (Currency, error) {
 	currency := Currency(code)
 	if _, ok := minorUnitExponents[currency]; !ok {
-		return "", fmt.Errorf("%w: %q", ErrUnsupportedCurrency, code)
+		return "", fmt.Errorf("%w: %q, want one of %v", ErrUnsupportedCurrency, code, SupportedCurrencies())
 	}
 
 	return currency, nil
+}
+
+// SupportedCurrencies returns every currency the service bills in, sorted by code.
+func SupportedCurrencies() []Currency {
+	return slices.Sorted(maps.Keys(minorUnitExponents))
 }
 
 // MinorUnitExponent returns how many decimal digits the currency's minor unit has.
