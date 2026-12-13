@@ -165,20 +165,35 @@ func (s *Store) FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs
 	})
 }
 
-// RecordBillCharge stores the bill's charge outcome and when the charge completed.
+// RecordBillCharge stores the bill's charge outcome and when the charge completed. An outcome already stored is
+// final and is kept: a retry finds it there and changes nothing. A bill that is not closed has no charge to record,
+// which the database refuses.
 func (s *Store) RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error {
 	chargeStatus, err := enumKey(bill.GetChargeStatus())
 	if err != nil {
 		return err
 	}
 
-	result, err := s.write.Exec(ctx, `update bills set charge_status = $2, charge_completed_at = $3 where id = $1`,
+	result, err := s.write.Exec(ctx, `
+		update bills set charge_status = $2, charge_completed_at = $3
+		where id = $1 and coalesce(charge_status, '') not in ('succeeded', 'failed')`,
 		bill.GetId(), chargeStatus, optionalTime(bill.GetChargeCompletedAt()))
 	if err != nil {
 		return fmt.Errorf("recording charge of bill %s: %w", bill.GetId(), err)
 	}
 
-	if result.RowsAffected() == 0 {
+	if result.RowsAffected() > 0 {
+		return nil
+	}
+
+	var exists bool
+
+	err = s.write.QueryRow(ctx, `select exists (select 1 from bills where id = $1)`, bill.GetId()).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("checking bill %s exists: %w", bill.GetId(), err)
+	}
+
+	if !exists {
 		return fmt.Errorf("recording charge of bill %s: %w", bill.GetId(), errBillMissing)
 	}
 

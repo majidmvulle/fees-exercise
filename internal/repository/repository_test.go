@@ -218,6 +218,94 @@ func TestStore_RecordBillChargeSurvivesALateFinaliseRetry(t *testing.T) {
 	assertStoredBill(ctx, t, store, charged)
 }
 
+func TestStore_RecordBillChargeKeepsAFinalOutcome(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd)
+	mustInsert(ctx, t, store, bill)
+
+	closed := closeBill(t, bill, 0, 0)
+	mustFinalise(ctx, t, store, closed)
+
+	succeeded := proto.CloneOf(closed)
+	succeeded.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
+	succeeded.ChargeCompletedAt = timestamppb.New(december.AddDate(0, 1, 2))
+
+	failed := proto.CloneOf(closed)
+	failed.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_FAILED
+	failed.ChargeCompletedAt = timestamppb.New(december.AddDate(0, 1, 3))
+
+	for _, outcome := range []*feesv1.Bill{succeeded, succeeded, failed} {
+		if err := store.RecordBillCharge(ctx, outcome); err != nil {
+			t.Fatalf("RecordBillCharge(%s): %v", outcome.GetChargeStatus(), err)
+		}
+	}
+
+	assertStoredBill(ctx, t, store, succeeded)
+}
+
+func TestStore_RecordBillChargeOfAnOpenBillFails(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd)
+	mustInsert(ctx, t, store, bill)
+
+	charged := proto.CloneOf(bill)
+	charged.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
+	charged.ChargeCompletedAt = timestamppb.New(december.AddDate(0, 1, 2))
+
+	if err := store.RecordBillCharge(ctx, charged); err == nil {
+		t.Error("RecordBillCharge of an open bill succeeded, want the schema to refuse it")
+	}
+
+	assertStoredBill(ctx, t, store, bill)
+}
+
+func TestSchema_RefusesInconsistentBillStates(t *testing.T) {
+	t.Parallel()
+
+	// Each update is applied to a stored bill that is open, or closed with its charge pending.
+	tests := []struct {
+		name   string
+		closed bool
+		update string
+	}{
+		{name: "unknown status", update: `status = 'archived'`},
+		{name: "open with a close time", update: `closed_at = now()`},
+		{name: "open with a close reason", update: `close_reason = 'requested'`},
+		{name: "open with a charge", update: `charge_status = 'pending'`},
+		{name: "closed without a reason", update: `status = 'closed', closed_at = now(), charge_status = 'pending'`},
+		{name: "closed without a time", update: `status = 'closed', close_reason = 'requested', charge_status = 'pending'`},
+		{name: "closed without a charge", update: `status = 'closed', close_reason = 'requested', closed_at = now()`},
+		{name: "unknown close reason", closed: true, update: `close_reason = 'bored'`},
+		{name: "unknown charge status", closed: true, update: `charge_status = 'refunded'`},
+		{name: "outcome without a completion time", closed: true, update: `charge_status = 'succeeded'`},
+		{name: "completion time while pending", closed: true, update: `charge_completed_at = now()`},
+		{name: "reopened", closed: true, update: `status = 'open'`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, store := begin(t)
+			bill := openBill(t, customer, december, usd)
+			mustInsert(ctx, t, store, bill)
+
+			if tt.closed {
+				mustFinalise(ctx, t, store, closeBill(t, bill, 0, 0))
+			}
+
+			_, err := repository.DatabaseForTest().Exec(ctx, `update bills set `+tt.update+` where id = $1`, bill.GetId())
+			if err == nil {
+				t.Errorf("update bills set %s: succeeded, want a check constraint to refuse it", tt.update)
+			}
+		})
+	}
+}
+
 func TestStore_WritesToAMissingBillFail(t *testing.T) {
 	t.Parallel()
 
