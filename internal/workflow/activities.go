@@ -9,12 +9,15 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 	moneypb "google.golang.org/genproto/googleapis/type/money"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
+	"github.com/majidmvulle/fees-exercise/internal/exchange"
+	"github.com/majidmvulle/fees-exercise/internal/money"
 )
 
-//go:generate go tool mockgen -source=activities.go -destination=mocks_activities_test.go -package=workflow_test -mock_names=billStore=MockBillStore,paymentProvider=MockPaymentProvider
+//go:generate go tool mockgen -source=activities.go -destination=mocks_activities_test.go -package=workflow_test -mock_names=billStore=MockBillStore,paymentProvider=MockPaymentProvider,exchangeRates=MockExchangeRates
 
 // Retry settings. Storage writes a caller waits on give up after about a second, so the API can answer UNAVAILABLE
 // promptly; writes no caller waits on retry until they succeed; the charge backs off to 10s between attempts.
@@ -54,15 +57,58 @@ type paymentProvider interface {
 	Charge(ctx context.Context, bill *feesv1.Bill) error
 }
 
-// Activities are the bill workflow's side effects: storage writes and the charge.
+// exchangeRates gives the current value of one unit of a currency in another. It fails with
+// exchange.ErrUnsupportedPair when it has no rate between them.
+type exchangeRates interface {
+	Rate(ctx context.Context, from, to string) (exchange.Rate, error)
+}
+
+// Activities are the bill workflow's side effects: storage writes, exchange rates and the charge.
 type Activities struct {
 	store    billStore
 	payments paymentProvider
+	rates    exchangeRates
 }
 
-// NewActivities returns the bill workflow's activities, writing to store and charging through payments.
-func NewActivities(store billStore, payments paymentProvider) *Activities {
-	return &Activities{store: store, payments: payments}
+// NewActivities returns the bill workflow's activities, writing to store, charging through payments and converting
+// fees at rates.
+func NewActivities(store billStore, payments paymentProvider, rates exchangeRates) *Activities {
+	return &Activities{store: store, payments: payments, rates: rates}
+}
+
+// ConvertAmount converts a fee into the bill's currency at the current rate. A fee the provider has no rate for, or
+// whose conversion does not fit, fails at once instead of being retried.
+func (a *Activities) ConvertAmount(
+	ctx context.Context, input *workflowv1.ConvertAmountInput,
+) (*workflowv1.ConvertAmountResult, error) {
+	from, to := input.GetAmount().GetCurrencyCode(), input.GetCurrencyCode()
+
+	rate, err := a.rates.Rate(ctx, from, to)
+	if errors.Is(err, exchange.ErrUnsupportedPair) {
+		return nil, temporal.NewNonRetryableApplicationError("no exchange rate for the fee's currency",
+			ErrorTypeInvalidLineItem, err)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("fetching the %s to %s rate: %w", from, to, err)
+	}
+
+	value, err := money.ParseRate(rate.Value)
+	if err != nil {
+		return nil, fmt.Errorf("the %s to %s rate: %w", from, to, err)
+	}
+
+	converted, err := money.Convert(input.GetAmount(), value, to)
+	if err != nil {
+		return nil, temporal.NewNonRetryableApplicationError("the fee cannot be converted", ErrorTypeInvalidLineItem,
+			err)
+	}
+
+	return &workflowv1.ConvertAmountResult{
+		Amount:         converted,
+		ExchangeRate:   rate.Value,
+		ExchangeRateAt: timestamppb.New(rate.PublishedAt),
+	}, nil
 }
 
 // RecordBill stores a newly opened bill.

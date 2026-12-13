@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	sdkworkflow "go.temporal.io/sdk/workflow"
 	moneypb "google.golang.org/genproto/googleapis/type/money"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -29,12 +30,16 @@ const (
 	gracePeriod = 24 * time.Hour
 	feeText     = "fee"
 	usd         = "USD"
+	gel         = "GEL"
+	// rateGELToUSD is the rate the tests convert lari to dollars at.
+	rateGELToUSD = "0.385"
 )
 
 var (
 	startTime   = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	periodEnd   = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	errDatabase = errors.New("database unavailable")
+	rateTime    = time.Date(2026, 11, 30, 0, 2, 32, 0, time.UTC)
 )
 
 // billTest drives one workflow run in Temporal's test environment, with every activity mocked.
@@ -155,7 +160,7 @@ func TestBillWorkflow_RejectsInvalidLineItems(t *testing.T) {
 		wantType   string
 	}{
 		{
-			name: "wrong currency", amount: &moneypb.Money{CurrencyCode: "GEL", Units: 1},
+			name: "unsupported currency", amount: &moneypb.Money{CurrencyCode: "EUR", Units: 1},
 			wantType: workflow.ErrorTypeInvalidLineItem,
 		},
 		{name: "zero amount", amount: &moneypb.Money{CurrencyCode: usd}, wantType: workflow.ErrorTypeInvalidLineItem},
@@ -356,6 +361,118 @@ func TestBillWorkflow_FailedStorageLeavesTheBillUnchanged(t *testing.T) {
 	}
 }
 
+func TestBillWorkflow_ConvertsAFeeInAnotherCurrency(t *testing.T) {
+	t.Parallel()
+
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+	bt.input.Recorded = true
+
+	gel := &moneypb.Money{CurrencyCode: gel, Units: 10}
+	converted := &workflowv1.ConvertAmountResult{
+		Amount: usdAmount(t, 385), ExchangeRate: rateGELToUSD, ExchangeRateAt: timestamppb.New(rateTime),
+	}
+	bt.env.OnActivity(bt.activities.ConvertAmount, mock.Anything,
+		&workflowv1.ConvertAmountInput{Amount: gel, CurrencyCode: usd}).Return(converted, nil).Once()
+
+	inGEL := bt.addAt(time.Minute, "fee-1", "Georgian wire fee", gel)
+	inUSD := bt.addAt(2*time.Minute, "fee-2", "Wire fee", usdAmount(t, 1500))
+	bt.signalCloseAt(time.Hour)
+
+	bill := bt.run()
+
+	assertCompleted(t, inGEL)
+	assertCompleted(t, inUSD)
+	assertTotal(t, bill.GetTotal(), 1885)
+	bt.env.AssertNumberOfCalls(t, "ConvertAmount", 1)
+
+	wantGEL := &feesv1.LineItem{
+		Amount: usdAmount(t, 385), OriginalAmount: gel, ExchangeRate: rateGELToUSD, ExchangeRateAt: timestamppb.New(rateTime),
+	}
+	wantUSD := &feesv1.LineItem{Amount: usdAmount(t, 1500), OriginalAmount: usdAmount(t, 1500), ExchangeRate: "1"}
+
+	for item, want := range map[*feesv1.LineItem]*feesv1.LineItem{
+		resultOf[*feesv1.AddLineItemResponse](t, inGEL).GetLineItem(): wantGEL,
+		resultOf[*feesv1.AddLineItemResponse](t, inUSD).GetLineItem(): wantUSD,
+	} {
+		got := &feesv1.LineItem{
+			Amount: item.GetAmount(), OriginalAmount: item.GetOriginalAmount(), ExchangeRate: item.GetExchangeRate(),
+			ExchangeRateAt: item.GetExchangeRateAt(),
+		}
+		if !proto.Equal(got, want) {
+			t.Errorf("line item %s conversion = %v, want %v", item.GetIdempotencyKey(), got, want)
+		}
+	}
+}
+
+func TestBillWorkflow_RetryOfAConvertedFeeNeedsNoRate(t *testing.T) {
+	t.Parallel()
+
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+	bt.input.Recorded = true
+
+	gel := &moneypb.Money{CurrencyCode: gel, Units: 10}
+	converted := &workflowv1.ConvertAmountResult{Amount: usdAmount(t, 385), ExchangeRate: rateGELToUSD}
+	bt.env.OnActivity(bt.activities.ConvertAmount, mock.Anything, mock.Anything).Return(converted, nil).Once()
+
+	first := bt.addAt(time.Minute, "fee-1", "Georgian wire fee", gel)
+	retried := bt.addAt(2*time.Minute, "fee-1", "Georgian wire fee", gel)
+	bt.signalCloseAt(time.Hour)
+
+	bill := bt.run()
+
+	assertCompleted(t, first)
+	assertCompleted(t, retried)
+	assertTotal(t, bill.GetTotal(), 385)
+	bt.env.AssertNumberOfCalls(t, "ConvertAmount", 1)
+
+	if a, b := resultOf[*feesv1.AddLineItemResponse](t, first).GetLineItem(),
+		resultOf[*feesv1.AddLineItemResponse](t, retried).GetLineItem(); !proto.Equal(a, b) {
+		t.Errorf("retry returned %v, want the original %v", b, a)
+	}
+}
+
+func TestBillWorkflow_FailedConversionLeavesTheBillUnchanged(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		err      error
+		wantType string
+	}{
+		{name: "rates unavailable", err: errors.New("provider down"), wantType: workflow.ErrorTypeExchangeRateUnavailable},
+		{
+			name:     "fee cannot be converted",
+			err:      temporal.NewNonRetryableApplicationError("no rate", workflow.ErrorTypeInvalidLineItem, nil),
+			wantType: workflow.ErrorTypeInvalidLineItem,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			bt := newBillTest(t)
+			bt.allowStorageAndCharge()
+			bt.input.Recorded = true
+			bt.env.OnActivity(bt.activities.ConvertAmount, mock.Anything, mock.Anything).Return(nil, tt.err)
+
+			failed := bt.addAt(time.Minute, "fee-1", "Georgian wire fee", &moneypb.Money{CurrencyCode: gel, Units: 10})
+			bt.signalCloseAt(time.Hour)
+
+			bill := bt.run()
+
+			if !failed.done || !hasErrorType(failed.err, tt.wantType) {
+				t.Fatalf("add = %+v, want it to fail with %s", failed, tt.wantType)
+			}
+
+			assertTotal(t, bill.GetTotal(), 0)
+			bt.env.AssertNotCalled(t, "RecordLineItem", mock.Anything, mock.Anything)
+		})
+	}
+}
+
 func TestBillWorkflow_MarksADeclinedChargeFailed(t *testing.T) {
 	t.Parallel()
 
@@ -497,7 +614,7 @@ func newBillTest(t *testing.T) *billTest {
 	env := suite.NewTestWorkflowEnvironment()
 	env.SetStartTime(startTime)
 
-	activities := workflow.NewActivities(nil, nil)
+	activities := workflow.NewActivities(nil, nil, nil)
 	env.RegisterActivity(activities)
 
 	return &billTest{
@@ -513,7 +630,7 @@ func newBill(t *testing.T) *feesv1.Bill {
 	t.Helper()
 
 	return &feesv1.Bill{
-		Id:               workflow.BillID(customerID, usd, startTime),
+		Id:               workflow.BillID(customerID, startTime),
 		CustomerId:       customerID,
 		CurrencyCode:     usd,
 		Status:           feesv1.BillStatus_BILL_STATUS_OPEN,
@@ -627,7 +744,7 @@ func lineItem(t *testing.T, key, description string, minorUnits int64) *feesv1.L
 
 	return &feesv1.LineItem{
 		Id:             uuid.Must(uuid.NewV7()).String(),
-		BillId:         workflow.BillID(customerID, usd, startTime),
+		BillId:         workflow.BillID(customerID, startTime),
 		IdempotencyKey: key,
 		Description:    description,
 		Amount:         usdAmount(t, minorUnits),

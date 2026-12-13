@@ -66,6 +66,13 @@ func (s *Store) RecordLineItem(
 		return fmt.Errorf("line item amount: %w", err)
 	}
 
+	original, rate := originalAmount(item)
+
+	originalMinor, err := money.MinorUnits(original)
+	if err != nil {
+		return fmt.Errorf("line item original amount: %w", err)
+	}
+
 	totalMinor, err := money.MinorUnits(total)
 	if err != nil {
 		return fmt.Errorf("bill total: %w", err)
@@ -78,16 +85,21 @@ func (s *Store) RecordLineItem(
 
 		_, err := tx.Exec(ctx, `
 			insert into bills_line_items (id, bill_id, idempotency_key, description, amount_minor, currency_code,
-				created_at)
-			values ($1, $2, $3, $4, $5, $6, $7)
+				created_at, original_amount_minor, original_currency_code, exchange_rate, exchange_rate_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::numeric, $11)
 			on conflict (bill_id, idempotency_key) do update set
 				id = excluded.id,
 				description = excluded.description,
 				amount_minor = excluded.amount_minor,
 				currency_code = excluded.currency_code,
-				created_at = excluded.created_at`,
+				created_at = excluded.created_at,
+				original_amount_minor = excluded.original_amount_minor,
+				original_currency_code = excluded.original_currency_code,
+				exchange_rate = excluded.exchange_rate,
+				exchange_rate_at = excluded.exchange_rate_at`,
 			item.GetId(), item.GetBillId(), item.GetIdempotencyKey(), item.GetDescription(), amount,
-			item.GetAmount().GetCurrencyCode(), item.GetCreatedAt().AsTime())
+			item.GetAmount().GetCurrencyCode(), item.GetCreatedAt().AsTime(), originalMinor,
+			original.GetCurrencyCode(), rate, optionalTime(item.GetExchangeRateAt()))
 		if err != nil {
 			return fmt.Errorf("upserting line item %s: %w", item.GetId(), err)
 		}
@@ -233,6 +245,16 @@ func enumKeys(values ...protoreflect.Enum) ([]*string, error) {
 	}
 
 	return keys, nil
+}
+
+// originalAmount returns the amount a line item was submitted with and the rate it was converted at. A line item
+// accepted before conversion existed has neither: it was in the bill's currency, at a rate of 1.
+func originalAmount(item *feesv1.LineItem) (*moneypb.Money, string) {
+	if item.GetOriginalAmount() == nil {
+		return item.GetAmount(), "1"
+	}
+
+	return item.GetOriginalAmount(), item.GetExchangeRate()
 }
 
 // optionalTime returns a timestamp as a nullable column value.

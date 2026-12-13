@@ -95,26 +95,28 @@ var (
 
 // BillServiceClient is a client for the fees.v1.BillService service.
 type BillServiceClient interface {
-	// CreateBill opens a customer's bill for one calendar month in one currency. Call it at, or before,
-	// the start of the month; the bill accepts fees from the month's start until it is closed. Repeating
-	// the request returns the existing bill; a request for the same customer, currency and month with a
-	// different close_grace_period fails with ALREADY_EXISTS. A month whose end plus grace period has
+	// CreateBill opens a customer's bill for one calendar month, totalled in one currency. Call it at, or
+	// before, the start of the month; the bill accepts fees from the month's start until it is closed. A
+	// customer has one bill per month: repeating the request returns the existing bill, and a request for
+	// the same customer and month with a different currency_code or close_grace_period fails with
+	// ALREADY_EXISTS. A month whose end plus grace period has
 	// already passed fails with INVALID_ARGUMENT, unless its bill already exists.
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)
-	// GetCurrentBill returns the customer's open bill in a currency that accepts fees now, so fee producers
-	// needn't track bill IDs: its period has started and the grace period after its end has not run out. If
+	// GetCurrentBill returns the customer's open bill that accepts fees now, so fee producers needn't
+	// track bill IDs: its period has started and the grace period after its end has not run out. If
 	// several do, such as last period's bill in its grace period and this period's, the latest period start wins.
 	// Fails with NOT_FOUND if there is none.
 	GetCurrentBill(context.Context, *v1.GetCurrentBillRequest) (*v1.GetCurrentBillResponse, error)
 	// ListBills lists bills, newest period first, optionally for one customer and filtered by status
 	// and currency.
 	ListBills(context.Context, *v1.ListBillsRequest) (*v1.ListBillsResponse, error)
-	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. Fails with
-	// FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount's currency differs
-	// from the bill's or has more precision than the currency allows, and ALREADY_EXISTS if the
-	// idempotency key was used for a different line item.
+	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. A fee in another
+	// currency than the bill's is converted at the current exchange rate, which the line item records.
+	// Fails with FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount has more
+	// precision than its currency allows, UNAVAILABLE if no exchange rate could be fetched, and
+	// ALREADY_EXISTS if the idempotency key was used for a different line item.
 	AddLineItem(context.Context, *v1.AddLineItemRequest) (*v1.AddLineItemResponse, error)
 	// ListBillLineItems lists a bill's line items in the order they were accepted.
 	ListBillLineItems(context.Context, *v1.ListBillLineItemsRequest) (*v1.ListBillLineItemsResponse, error)
@@ -132,26 +134,28 @@ func NewBillServiceClient(client *connect.Client) BillServiceClient {
 
 // BillServiceHandler is an implementation of the fees.v1.BillService service.
 type BillServiceHandler interface {
-	// CreateBill opens a customer's bill for one calendar month in one currency. Call it at, or before,
-	// the start of the month; the bill accepts fees from the month's start until it is closed. Repeating
-	// the request returns the existing bill; a request for the same customer, currency and month with a
-	// different close_grace_period fails with ALREADY_EXISTS. A month whose end plus grace period has
+	// CreateBill opens a customer's bill for one calendar month, totalled in one currency. Call it at, or
+	// before, the start of the month; the bill accepts fees from the month's start until it is closed. A
+	// customer has one bill per month: repeating the request returns the existing bill, and a request for
+	// the same customer and month with a different currency_code or close_grace_period fails with
+	// ALREADY_EXISTS. A month whose end plus grace period has
 	// already passed fails with INVALID_ARGUMENT, unless its bill already exists.
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)
-	// GetCurrentBill returns the customer's open bill in a currency that accepts fees now, so fee producers
-	// needn't track bill IDs: its period has started and the grace period after its end has not run out. If
+	// GetCurrentBill returns the customer's open bill that accepts fees now, so fee producers needn't
+	// track bill IDs: its period has started and the grace period after its end has not run out. If
 	// several do, such as last period's bill in its grace period and this period's, the latest period start wins.
 	// Fails with NOT_FOUND if there is none.
 	GetCurrentBill(context.Context, *v1.GetCurrentBillRequest) (*v1.GetCurrentBillResponse, error)
 	// ListBills lists bills, newest period first, optionally for one customer and filtered by status
 	// and currency.
 	ListBills(context.Context, *v1.ListBillsRequest) (*v1.ListBillsResponse, error)
-	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. Fails with
-	// FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount's currency differs
-	// from the bill's or has more precision than the currency allows, and ALREADY_EXISTS if the
-	// idempotency key was used for a different line item.
+	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. A fee in another
+	// currency than the bill's is converted at the current exchange rate, which the line item records.
+	// Fails with FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount has more
+	// precision than its currency allows, UNAVAILABLE if no exchange rate could be fetched, and
+	// ALREADY_EXISTS if the idempotency key was used for a different line item.
 	AddLineItem(context.Context, *v1.AddLineItemRequest) (*v1.AddLineItemResponse, error)
 	// ListBillLineItems lists a bill's line items in the order they were accepted.
 	ListBillLineItems(context.Context, *v1.ListBillLineItemsRequest) (*v1.ListBillLineItemsResponse, error)

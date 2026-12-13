@@ -30,7 +30,8 @@ type CreateBillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// customer_id identifies the billed customer in the calling system.
 	CustomerId string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
-	// currency_code is the bill's ISO 4217 currency.
+	// currency_code is the ISO 4217 currency the bill is totalled and charged in. Fees in other
+	// currencies are converted into it.
 	CurrencyCode string `protobuf:"bytes,2,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
 	// billing_month is the calendar month billed, as YYYY-MM. Months run from 00:00 UTC on the first
 	// day to 00:00 UTC on the first day of the next; the bill's period_start_at and period_end_at are
@@ -238,14 +239,11 @@ func (x *GetBillResponse) GetBill() *Bill {
 	return nil
 }
 
-// GetCurrentBillRequest identifies a customer and the currency of the bill wanted.
+// GetCurrentBillRequest identifies a customer.
 type GetCurrentBillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// customer_id is the customer whose open bill to return.
-	CustomerId string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
-	// currency_code is the ISO 4217 currency of the bill to return. A customer can hold open bills in several
-	// currencies, and a fee can only go on a bill in its own.
-	CurrencyCode  string `protobuf:"bytes,2,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
+	CustomerId    string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -283,13 +281,6 @@ func (*GetCurrentBillRequest) Descriptor() ([]byte, []int) {
 func (x *GetCurrentBillRequest) GetCustomerId() string {
 	if x != nil {
 		return x.CustomerId
-	}
-	return ""
-}
-
-func (x *GetCurrentBillRequest) GetCurrencyCode() string {
-	if x != nil {
-		return x.CurrencyCode
 	}
 	return ""
 }
@@ -347,7 +338,7 @@ type ListBillsRequest struct {
 	CustomerId string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
 	// status limits the list to bills in this state when set.
 	Status BillStatus `protobuf:"varint,2,opt,name=status,proto3,enum=fees.v1.BillStatus" json:"status,omitempty"`
-	// currency_code limits the list to bills in this currency when set.
+	// currency_code limits the list to bills totalled in this currency when set.
 	CurrencyCode string `protobuf:"bytes,3,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
 	// page_size is the most bills to return, from 1 to 200; 0 means 50.
 	PageSize int32 `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
@@ -486,7 +477,7 @@ type AddLineItemRequest struct {
 	IdempotencyKey string `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	// description says what the fee is for.
 	Description string `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	// amount is the fee: positive, in the bill's currency, in whole minor units of that currency.
+	// amount is the fee: positive, in whole minor units of its currency, which may differ from the bill's.
 	Amount        *money.Money `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -823,11 +814,10 @@ const file_fees_v1_bill_service_proto_rawDesc = "" +
 	"\x0eGetBillRequest\x12!\n" +
 	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\"4\n" +
 	"\x0fGetBillResponse\x12!\n" +
-	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"\x91\x01\n" +
+	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"V\n" +
 	"\x15GetCurrentBillRequest\x12=\n" +
 	"\vcustomer_id\x18\x01 \x01(\tB\x1c\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\n" +
-	"customerId\x129\n" +
-	"\rcurrency_code\x18\x02 \x01(\tB\x14\xbaH\x11r\x0fR\x03GELR\x03USDR\x03OMRR\fcurrencyCode\";\n" +
+	"customerId\";\n" +
 	"\x16GetCurrentBillResponse\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"\x91\x02\n" +
 	"\x10ListBillsRequest\x12@\n" +

@@ -41,13 +41,14 @@ enum CloseReason {
   CLOSE_REASON_PERIOD_ENDED = 2 [(key) = "period_ended"];
 }
 
-// Bill accrues one customer's fees for one calendar month (in UTC), in one currency.
+// Bill accrues one customer's fees for one calendar month (in UTC). Fees may be in any supported currency; each is
+// converted into the bill's currency when it is added, so the total is in one currency.
 message Bill {
-  // id is a UUIDv5 derived from customer_id, currency_code and period_start_at.
+  // id is a UUIDv5 derived from customer_id and period_start_at: a customer has one bill per month.
   string id = 1;
   // customer_id identifies the billed customer in the calling system.
   string customer_id = 2;
-  // currency_code is the ISO 4217 code every line item on the bill must use: GEL, USD or OMR.
+  // currency_code is the ISO 4217 currency the bill is totalled and charged in: GEL, USD or OMR.
   string currency_code = 3;
   // status is the bill's lifecycle state: open or closed.
   BillStatus status = 4;
@@ -83,8 +84,16 @@ message LineItem {
   string idempotency_key = 3;
   // description says what the fee is for.
   string description = 4;
-  // amount is the fee, positive, in the bill's currency.
+  // amount is the fee in the bill's currency: original_amount converted at exchange_rate, rounded half to even to
+  // the currency's minor unit. The bill's total is the sum of these amounts.
   google.type.Money amount = 5;
   // created_at is when the line item was accepted.
   google.protobuf.Timestamp created_at = 6;
+  // original_amount is the fee as it was submitted, in its own currency.
+  google.type.Money original_amount = 7;
+  // exchange_rate is how many units of the bill's currency one unit of original_amount's currency was worth, as a
+  // decimal string; "1" when the fee was already in the bill's currency.
+  string exchange_rate = 8;
+  // exchange_rate_at is when the provider published exchange_rate; unset when no conversion was needed.
+  google.protobuf.Timestamp exchange_rate_at = 9;
 }

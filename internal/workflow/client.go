@@ -38,9 +38,9 @@ func NewClient(temporal client.Client, taskQueue string) *Client {
 }
 
 // Register registers the bill workflow and its activities with a worker.
-func Register(registry worker.Registry, store billStore, payments paymentProvider) {
+func Register(registry worker.Registry, store billStore, payments paymentProvider, rates exchangeRates) {
 	registry.RegisterWorkflowWithOptions(BillWorkflow, sdkworkflow.RegisterOptions{Name: WorkflowName})
-	registry.RegisterActivity(NewActivities(store, payments))
+	registry.RegisterActivity(NewActivities(store, payments, rates))
 }
 
 // Initialise starts the bill's workflow if it isn't running and waits until the bill is stored.

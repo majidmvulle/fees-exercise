@@ -21,7 +21,8 @@ const (
 
 	billColumns = `id, customer_id, currency_code, status, period_start_at, period_end_at, close_grace_period_ns,
 		total_minor, line_item_count, close_reason, created_at, closed_at, charge_status, charge_completed_at`
-	lineItemColumns = `id, bill_id, idempotency_key, description, amount_minor, currency_code, created_at`
+	lineItemColumns = `id, bill_id, idempotency_key, description, amount_minor, currency_code, created_at,
+		original_amount_minor, original_currency_code, exchange_rate::text, exchange_rate_at`
 )
 
 // scanner is a row ready to be scanned: a *postgres.Row, or *postgres.Rows positioned on a row.
@@ -45,22 +46,20 @@ func (s *Store) GetBill(ctx context.Context, billID string) (*feesv1.Bill, error
 	return bill, nil
 }
 
-// GetCurrentBill returns the customer's open bill in currencyCode that accepts fees now, or ErrNotFound: one whose
-// period has started and whose grace period after the period's end has not run out. Periods may overlap, and a bill
-// in its grace period overlaps the next; the bill with the latest period start wins.
-func (s *Store) GetCurrentBill(
-	ctx context.Context, customerID, currencyCode string, now time.Time,
-) (*feesv1.Bill, error) {
+// GetCurrentBill returns the customer's open bill that accepts fees now, or ErrNotFound: one whose period has started
+// and whose grace period after the period's end has not run out. A bill in its grace period overlaps the next month's;
+// the bill with the latest period start wins.
+func (s *Store) GetCurrentBill(ctx context.Context, customerID string, now time.Time) (*feesv1.Bill, error) {
 	bill, err := scanBill(s.read.QueryRow(ctx, `
 		select `+billColumns+` from bills
-		where customer_id = $1 and currency_code = $2 and status = 'open'
-			and period_start_at <= $3
-			and period_end_at + close_grace_period_ns / 1000 * interval '1 microsecond' > $3
+		where customer_id = $1 and status = 'open'
+			and period_start_at <= $2
+			and period_end_at + close_grace_period_ns / 1000 * interval '1 microsecond' > $2
 		order by period_start_at desc, id desc
 		limit 1`,
-		customerID, currencyCode, now))
+		customerID, now))
 	if err != nil {
-		return nil, fmt.Errorf("getting current %s bill of customer %s: %w", currencyCode, customerID, err)
+		return nil, fmt.Errorf("getting current bill of customer %s: %w", customerID, err)
 	}
 
 	return bill, nil
@@ -284,14 +283,17 @@ func scanBillEnums(bill *feesv1.Bill, status, closeReason, chargeStatus *string)
 // scanLineItem scans a row of lineItemColumns into a line item.
 func scanLineItem(row scanner) (*feesv1.LineItem, error) {
 	var (
-		item         feesv1.LineItem
-		amountMinor  int64
-		currencyCode string
-		createdAt    time.Time
+		item                 feesv1.LineItem
+		amountMinor          int64
+		currencyCode         string
+		createdAt            time.Time
+		originalMinor        int64
+		originalCurrencyCode string
+		exchangeRateAt       *time.Time
 	)
 
 	err := row.Scan(&item.Id, &item.BillId, &item.IdempotencyKey, &item.Description, &amountMinor, &currencyCode,
-		&createdAt)
+		&createdAt, &originalMinor, &originalCurrencyCode, &item.ExchangeRate, &exchangeRateAt)
 	if err != nil {
 		return nil, fmt.Errorf("scanning line item: %w", err)
 	}
@@ -301,7 +303,14 @@ func scanLineItem(row scanner) (*feesv1.LineItem, error) {
 		return nil, fmt.Errorf("line item %s amount: %w", item.GetId(), err)
 	}
 
+	original, err := money.FromMinorUnits(originalMinor, originalCurrencyCode)
+	if err != nil {
+		return nil, fmt.Errorf("line item %s original amount: %w", item.GetId(), err)
+	}
+
 	item.Amount = amount
+	item.OriginalAmount = original
+	item.ExchangeRateAt = optionalTimestamp(exchangeRateAt)
 	item.CreatedAt = timestamppb.New(createdAt)
 
 	return &item, nil
