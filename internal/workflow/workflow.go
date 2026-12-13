@@ -175,8 +175,9 @@ func (r *billRun) initialise(ctx workflow.Context) (*workflowv1.InitialiseResult
 }
 
 // validateAddLineItem decides whether to accept a line item before anything is stored. It runs before the handler
-// and must not change state.
-func (r *billRun) validateAddLineItem(request *feesv1.AddLineItemRequest) error {
+// and must not change state. A rejection here leaves nothing in the workflow's history, so a new check needs no
+// workflow.GetVersion: replay never runs validators for Updates the history shows as accepted.
+func (r *billRun) validateAddLineItem(ctx workflow.Context, request *feesv1.AddLineItemRequest) error {
 	if !r.recorded {
 		return temporal.NewApplicationError("the bill is still being created", ErrorTypeBillNotReady)
 	}
@@ -187,6 +188,10 @@ func (r *billRun) validateAddLineItem(request *feesv1.AddLineItemRequest) error 
 
 	if r.closing() {
 		return temporal.NewApplicationError("the bill is closed", ErrorTypeBillClosed)
+	}
+
+	if workflow.Now(ctx).Before(r.bill.GetPeriodStartAt().AsTime()) {
+		return temporal.NewApplicationError("the bill's billing period has not started", ErrorTypePeriodNotStarted)
 	}
 
 	return nil

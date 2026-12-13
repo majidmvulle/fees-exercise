@@ -248,6 +248,25 @@ func TestBillWorkflow_RejectsLineItemsBeforeTheBillIsStored(t *testing.T) {
 	assertRejected(t, outcome, workflow.ErrorTypeBillNotReady)
 }
 
+func TestBillWorkflow_RejectsLineItemsBeforeThePeriodStarts(t *testing.T) {
+	t.Parallel()
+
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+	bt.input.Recorded = true
+	bt.input.GetBill().PeriodStartAt = timestamppb.New(startTime.Add(time.Hour))
+
+	early := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 100))
+	onTime := bt.addAt(time.Hour, "fee-1", "Wire fee", usdAmount(t, 100))
+	bt.signalCloseAt(2 * time.Hour)
+
+	bill := bt.run()
+
+	assertRejected(t, early, workflow.ErrorTypePeriodNotStarted)
+	assertCompleted(t, onTime)
+	assertTotal(t, bill.GetTotal(), 100)
+}
+
 func TestBillWorkflow_RejectsLineItemsOnceClosing(t *testing.T) {
 	t.Parallel()
 
