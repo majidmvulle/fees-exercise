@@ -20,9 +20,20 @@ import (
 )
 
 const (
-	billID     = "3f2c5a1e-7b4d-5c6e-8f90-a1b2c3d4e5f6"
-	customerID = "cus_123"
+	billID       = "3f2c5a1e-7b4d-5c6e-8f90-a1b2c3d4e5f6"
+	customerID   = "cus_123"
+	feeKey       = "fee-1"
+	feeText      = "Wire transfer"
+	usd          = "USD"
+	idempotentKV = "Idempotency-Key"
 )
+
+// restResponse is what a REST call returned.
+type restResponse struct {
+	status int
+	header http.Header
+	body   string
+}
 
 func TestNewMux_CreateBillREST(t *testing.T) {
 	t.Parallel()
@@ -109,9 +120,9 @@ func TestNewMux_AddLineItemREST(t *testing.T) {
 	billService, srv := newTestServer(t)
 	want := &feesv1.AddLineItemRequest{
 		BillId:         billID,
-		IdempotencyKey: "fee-1",
-		Description:    "Wire transfer",
-		Amount:         &money.Money{CurrencyCode: "USD", Units: 1, Nanos: 500_000_000},
+		IdempotencyKey: feeKey,
+		Description:    feeText,
+		Amount:         &money.Money{CurrencyCode: usd, Units: 1, Nanos: 500_000_000},
 	}
 	billService.EXPECT().AddLineItem(gomock.Any(), protoEq(want)).Return(&feesv1.AddLineItemResponse{}, nil)
 
@@ -143,7 +154,100 @@ func TestNewMux_CloseBillREST(t *testing.T) {
 
 	status, _ := doREST(t, srv, http.MethodPost, "/v1/bills/"+billID+":close", "{}")
 
-	assertStatus(t, http.StatusOK, status)
+	// The close finishes asynchronously; the response only says the request was delivered.
+	assertStatus(t, http.StatusAccepted, status)
+}
+
+func TestNewMux_CreateBillThatCreatesIsCreated(t *testing.T) {
+	t.Parallel()
+
+	billService, srv := newTestServer(t)
+	billService.EXPECT().CreateBill(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ *feesv1.CreateBillRequest) (*feesv1.CreateBillResponse, error) {
+			info, _ := connect.CallInfoForServerContext(ctx)
+			info.ResponseHeader().Set("Location", "/v1/bills/"+billID)
+
+			return &feesv1.CreateBillResponse{Bill: &feesv1.Bill{Id: billID}}, nil
+		})
+
+	response := sendREST(t, srv, http.MethodPost, "/v1/customers/"+customerID+"/bills",
+		`{"currencyCode":"OMR","billingMonth":"2026-12"}`, nil)
+
+	assertStatus(t, http.StatusCreated, response.status)
+
+	if got, want := response.header.Get("Location"), "/v1/bills/"+billID; got != want {
+		t.Errorf("Location = %q, want %q", got, want)
+	}
+}
+
+func TestNewMux_AddLineItemTakesTheIdempotencyKeyHeader(t *testing.T) {
+	t.Parallel()
+
+	const body = `{"description":"Wire transfer","amount":{"currencyCode":"USD","units":"1"}}`
+
+	tests := []struct {
+		name       string
+		header     string
+		body       string
+		wantKey    string
+		wantStatus int
+	}{
+		{name: "header only", header: feeKey, body: body, wantKey: feeKey, wantStatus: http.StatusOK},
+		{
+			name: "header and the same body key", header: feeKey, wantKey: feeKey, wantStatus: http.StatusOK,
+			body: `{"idempotencyKey":"fee-1","description":"Wire transfer","amount":{"currencyCode":"USD","units":"1"}}`,
+		},
+		{
+			name: "header and another body key", header: feeKey, wantStatus: http.StatusBadRequest,
+			body: `{"idempotencyKey":"fee-2","description":"Wire transfer","amount":{"currencyCode":"USD","units":"1"}}`,
+		},
+		{name: "neither", body: body, wantStatus: http.StatusBadRequest},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			billService, srv := newTestServer(t)
+
+			if tt.wantKey != "" {
+				want := &feesv1.AddLineItemRequest{
+					BillId: billID, IdempotencyKey: tt.wantKey, Description: feeText,
+					Amount: &money.Money{CurrencyCode: usd, Units: 1},
+				}
+				billService.EXPECT().AddLineItem(gomock.Any(), protoEq(want)).Return(&feesv1.AddLineItemResponse{}, nil)
+			}
+
+			header := http.Header{}
+			if tt.header != "" {
+				header.Set(idempotentKV, tt.header)
+			}
+
+			response := sendREST(t, srv, http.MethodPost, "/v1/bills/"+billID+"/line-items", tt.body, header)
+
+			assertStatus(t, tt.wantStatus, response.status)
+		})
+	}
+}
+
+func TestNewMux_IdempotencyKeyHeaderWorksOverConnect(t *testing.T) {
+	t.Parallel()
+
+	billService, srv := newTestServer(t)
+	billService.EXPECT().AddLineItem(gomock.Any(), gomock.Cond(func(request *feesv1.AddLineItemRequest) bool {
+		return request.GetIdempotencyKey() == feeKey
+	})).Return(&feesv1.AddLineItemResponse{}, nil)
+
+	client := feesv1connect.NewBillServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	ctx, info := connect.NewClientContext(t.Context())
+	info.RequestHeader().Set(idempotentKV, feeKey)
+
+	_, err := client.AddLineItem(ctx, &feesv1.AddLineItemRequest{
+		BillId: billID, Description: feeText, Amount: &money.Money{CurrencyCode: usd, Units: 1},
+	})
+	if err != nil {
+		t.Errorf("AddLineItem with the key in a header: %v", err)
+	}
 }
 
 func TestNewMux_RejectsInvalidRequestsBeforeTheHandler(t *testing.T) {
@@ -272,9 +376,21 @@ func newTestServer(t *testing.T) (*MockBillServiceHandler, *httptest.Server) {
 func doREST(t *testing.T, srv *httptest.Server, method, path, body string) (int, string) {
 	t.Helper()
 
+	response := sendREST(t, srv, method, path, body, nil)
+
+	return response.status, response.body
+}
+
+func sendREST(t *testing.T, srv *httptest.Server, method, path, body string, header http.Header) restResponse {
+	t.Helper()
+
 	req, err := http.NewRequestWithContext(context.Background(), method, srv.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("building request: %v", err)
+	}
+
+	for key, values := range header {
+		req.Header[key] = values
 	}
 
 	if body != "" {
@@ -295,7 +411,7 @@ func doREST(t *testing.T, srv *httptest.Server, method, path, body string) (int,
 		t.Fatalf("closing response: %v", err)
 	}
 
-	return res.StatusCode, string(resBody)
+	return restResponse{status: res.StatusCode, header: res.Header, body: string(resBody)}
 }
 
 func assertStatus(t *testing.T, want, got int) {
