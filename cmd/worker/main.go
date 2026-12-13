@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"go.temporal.io/sdk/client"
@@ -38,10 +37,22 @@ func main() {
 	}
 	defer temporal.Close()
 
+	rates, err := exchange.New(settings.ExchangeRates, time.Now)
+	if err != nil {
+		slog.Error("building the exchange-rate provider failed", "error", err)
+
+		return
+	}
+
+	payments, err := payment.New(settings.Payments)
+	if err != nil {
+		slog.Error("building the payment provider failed", "error", err)
+
+		return
+	}
+
 	bills := worker.New(temporal, temporalSettings.TaskQueue, worker.Options{})
-	rates := exchange.NewOpenERAPI(settings.ExchangeRates.BaseURL,
-		&http.Client{Timeout: config.DurationOf(settings.ExchangeRates.RequestTimeout)}, time.Now)
-	workflow.Register(bills, repository.New(), payment.NewFake(), rates)
+	workflow.Register(bills, repository.New(), payments, rates)
 
 	// Stop taking new tasks when shutdown begins; Temporal hands unfinished ones to another worker.
 	stop := make(chan any)

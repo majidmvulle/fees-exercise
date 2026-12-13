@@ -1,5 +1,3 @@
-// Package payment charges closed bills. The only provider is a fake whose outcome depends on the customer ID, so a demo
-// can show every charge outcome on demand.
 package payment
 
 import (

@@ -23,14 +23,30 @@ type Fees struct {
 	Temporal Temporal `json:"temporal"`
 	// ExchangeRates says where fees in another currency than their bill's get their conversion rate.
 	ExchangeRates ExchangeRates `json:"exchange_rates"`
+	// Payments says who charges closed bills.
+	Payments Payments `json:"payments"`
 }
 
-// ExchangeRates locates the exchange-rate provider.
+// ExchangeRates chooses the exchange-rate provider and holds each provider's settings.
 type ExchangeRates struct {
-	// BaseURL is the provider's open endpoint, such as https://open.er-api.com/v6.
-	BaseURL string `config:"min_len=1" json:"base_url"`
-	// RequestTimeout bounds one request to the provider.
+	// Provider names the provider in use, such as "openerapi".
+	Provider string `config:"min_len=1" json:"provider"`
+	// OpenERAPI configures the "openerapi" provider.
+	OpenERAPI OpenERAPI `json:"openerapi"`
+}
+
+// OpenERAPI locates ExchangeRate-API's open endpoint.
+type OpenERAPI struct {
+	// BaseURL is the endpoint, such as https://open.er-api.com/v6.
+	BaseURL string `json:"base_url"`
+	// RequestTimeout bounds one request to the endpoint.
 	RequestTimeout encoreconfig.Duration `json:"request_timeout"`
+}
+
+// Payments chooses the payment provider.
+type Payments struct {
+	// Provider names the provider in use, such as "fake".
+	Provider string `config:"min_len=1" json:"provider"`
 }
 
 // Temporal locates the Temporal service and the task queue the bill workflows run on.
