@@ -21,6 +21,9 @@ import (
 
 //go:generate go tool mockgen -source=bill.go -destination=mocks_bill_test.go -package=handler_test -mock_names=billWorkflows=MockBillWorkflows,billStore=MockBillStore
 
+// billingMonthLayout parses CreateBillRequest.billing_month. It has no zone, so the month is read in UTC.
+const billingMonthLayout = "2006-01"
+
 // Settings are the service settings the handler applies. They are read on every request, so a config change takes
 // effect without a restart; a bill keeps the values it was created with.
 type Settings struct {
@@ -63,20 +66,20 @@ func NewBillHandler(
 	return &BillHandler{workflows: workflows, store: store, settings: settings, now: now}
 }
 
-// CreateBill opens a bill, or returns the bill already open for the same customer, currency and period. A repeat of
-// the request is answered with the existing bill; a request that conflicts with it is ALREADY_EXISTS.
+// CreateBill opens a customer's bill for a calendar month, or returns the bill already open for the same customer,
+// currency and month. A repeat of the request is answered with the existing bill; a request that conflicts with it
+// is ALREADY_EXISTS.
 func (h *BillHandler) CreateBill(
 	ctx context.Context, request *feesv1.CreateBillRequest,
 ) (*feesv1.CreateBillResponse, error) {
-	if !wholeMicroseconds(request.GetPeriodStartAt()) || !wholeMicroseconds(request.GetPeriodEndAt()) {
-		// Storage keeps microseconds. A finer timestamp would be stored rounded, and a repeat of the request would no
-		// longer match the stored bill.
-		return nil, newError(connect.CodeInvalidArgument, ReasonInvalidPeriod,
-			"period timestamps must be whole microseconds", nil)
+	periodStart, err := time.Parse(billingMonthLayout, request.GetBillingMonth())
+	if err != nil {
+		// Unreachable past protovalidate's pattern; kept so a bad month is never billed as year 1.
+		return nil, newError(connect.CodeInvalidArgument, ReasonInvalidPeriod, "billing_month must be YYYY-MM", nil)
 	}
 
 	settings := h.settings()
-	wanted := h.newBill(request, settings)
+	wanted := h.newBill(request, periodStart, settings)
 
 	stored, err := h.store.GetBill(ctx, wanted.GetId())
 	if err == nil {
@@ -85,6 +88,14 @@ func (h *BillHandler) CreateBill(
 
 	if !errors.Is(err, repository.ErrNotFound) {
 		return nil, fromStore(ctx, wanted.GetId(), err)
+	}
+
+	// A bill whose close time has passed would close the moment it opened, without ever accepting a fee. Checked only
+	// for a new bill, so repeating the request for a month already billed still returns its bill.
+	closeAt := wanted.GetPeriodEndAt().AsTime().Add(wanted.GetCloseGracePeriod().AsDuration())
+	if !closeAt.After(h.now()) {
+		return nil, newError(connect.CodeInvalidArgument, ReasonInvalidPeriod,
+			"the billing month and its grace period are over", nil)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, settings.WorkflowTimeout)
@@ -205,8 +216,10 @@ func (h *BillHandler) CloseBill(
 	return &feesv1.CloseBillResponse{}, nil
 }
 
-// newBill returns the bill the request asks for, before anything is stored.
-func (h *BillHandler) newBill(request *feesv1.CreateBillRequest, settings Settings) *feesv1.Bill {
+// newBill returns the bill the request asks for, for the month starting at periodStart, before anything is stored.
+func (h *BillHandler) newBill(
+	request *feesv1.CreateBillRequest, periodStart time.Time, settings Settings,
+) *feesv1.Bill {
 	customerID, currencyCode := request.GetCustomerId(), request.GetCurrencyCode()
 
 	grace := request.GetCloseGracePeriod()
@@ -218,12 +231,12 @@ func (h *BillHandler) newBill(request *feesv1.CreateBillRequest, settings Settin
 	total, _ := money.FromMinorUnits(0, request.GetCurrencyCode())
 
 	return &feesv1.Bill{
-		Id:               workflow.BillID(customerID, currencyCode, request.GetPeriodStartAt().AsTime()),
+		Id:               workflow.BillID(customerID, currencyCode, periodStart),
 		CustomerId:       request.GetCustomerId(),
 		CurrencyCode:     request.GetCurrencyCode(),
 		Status:           feesv1.BillStatus_BILL_STATUS_OPEN,
-		PeriodStartAt:    request.GetPeriodStartAt(),
-		PeriodEndAt:      request.GetPeriodEndAt(),
+		PeriodStartAt:    timestamppb.New(periodStart),
+		PeriodEndAt:      timestamppb.New(periodStart.AddDate(0, 1, 0)),
 		CloseGracePeriod: grace,
 		Total:            total,
 		CreatedAt:        timestamppb.New(h.now()),
@@ -261,23 +274,17 @@ func (h *BillHandler) notRunning(ctx context.Context, billID string, ifClosed *c
 	return nil
 }
 
-// wholeMicroseconds reports whether t has no precision finer than a microsecond.
-func wholeMicroseconds(t *timestamppb.Timestamp) bool {
-	return t.GetNanos()%int32(time.Microsecond) == 0
-}
-
 // existingBill answers a CreateBill for a bill that already exists: with the bill if the request matches it, or
-// ALREADY_EXISTS if it asks for a different period end or grace period. A request without a grace period matches any.
+// ALREADY_EXISTS if it asks for a different grace period. A request without a grace period matches any.
 func existingBill(
 	request *feesv1.CreateBillRequest, existing, wanted *feesv1.Bill,
 ) (*feesv1.CreateBillResponse, error) {
-	sameEnd := proto.Equal(existing.GetPeriodEndAt(), wanted.GetPeriodEndAt())
 	sameGrace := request.GetCloseGracePeriod() == nil ||
 		proto.Equal(existing.GetCloseGracePeriod(), wanted.GetCloseGracePeriod())
 
-	if !sameEnd || !sameGrace {
+	if !sameGrace {
 		return nil, newError(connect.CodeAlreadyExists, ReasonBillExists,
-			"a different bill already exists for this customer, currency and period start",
+			"a bill with another grace period already exists for this customer, currency and month",
 			map[string]string{metadataBillID: existing.GetId()})
 	}
 
