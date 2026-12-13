@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
-	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -257,7 +256,7 @@ func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, 
 		original := r.lineItems[index]
 
 		sameRequest := original.GetDescription() == request.GetDescription() &&
-			proto.Equal(submittedAmount(original), request.GetAmount())
+			proto.Equal(original.GetOriginalAmount(), request.GetAmount())
 		if !sameRequest {
 			return 0, false, temporal.NewApplicationError(
 				"the idempotency key was already used for a different line item", ErrorTypeIdempotencyKeyReused)
@@ -303,16 +302,6 @@ func (r *billRun) checkNewLineItem(request *feesv1.AddLineItemRequest) error {
 	}
 
 	return nil
-}
-
-// submittedAmount returns the amount a line item was submitted with. Items added before conversion existed have no
-// original amount: they were always in the bill's currency, so their amount is what was submitted.
-func submittedAmount(item *feesv1.LineItem) *moneypb.Money {
-	if item.GetOriginalAmount() != nil {
-		return item.GetOriginalAmount()
-	}
-
-	return item.GetAmount()
 }
 
 // close freezes the bill, charges the total and stores the finished bill. Storing is retried until it succeeds; the

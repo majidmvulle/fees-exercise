@@ -100,15 +100,7 @@ type BillWorkflowInput struct {
 	// bill is the bill as the workflow holds it.
 	Bill *v1.Bill `protobuf:"bytes,1,opt,name=bill,proto3" json:"bill,omitempty"`
 	// limits bound the bill.
-	Limits *Limits `protobuf:"bytes,2,opt,name=limits,proto3" json:"limits,omitempty"`
-	// line_items carried a run's line items through continue-as-new, which the workflow no longer uses.
-	//
-	// Deprecated: Marked as deprecated in fees/workflow/v1/bill_workflow.proto.
-	LineItems []*v1.LineItem `protobuf:"bytes,3,rep,name=line_items,json=lineItems,proto3" json:"line_items,omitempty"`
-	// recorded said whether a run's bill had been stored, when the bill was stored as it opened. It no longer is.
-	//
-	// Deprecated: Marked as deprecated in fees/workflow/v1/bill_workflow.proto.
-	Recorded      bool `protobuf:"varint,4,opt,name=recorded,proto3" json:"recorded,omitempty"`
+	Limits        *Limits `protobuf:"bytes,2,opt,name=limits,proto3" json:"limits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -155,22 +147,6 @@ func (x *BillWorkflowInput) GetLimits() *Limits {
 		return x.Limits
 	}
 	return nil
-}
-
-// Deprecated: Marked as deprecated in fees/workflow/v1/bill_workflow.proto.
-func (x *BillWorkflowInput) GetLineItems() []*v1.LineItem {
-	if x != nil {
-		return x.LineItems
-	}
-	return nil
-}
-
-// Deprecated: Marked as deprecated in fees/workflow/v1/bill_workflow.proto.
-func (x *BillWorkflowInput) GetRecorded() bool {
-	if x != nil {
-		return x.Recorded
-	}
-	return false
 }
 
 // InitialiseResult is the bill after the Initialise Update.
@@ -404,131 +380,6 @@ func (x *LineItemsPage) GetMore() bool {
 	return false
 }
 
-// RecordLineItemInput was the input of an activity that stored each line item as it was added. The workflow no
-// longer stores line items before the bill closes.
-//
-// Deprecated: Marked as deprecated in fees/workflow/v1/bill_workflow.proto.
-type RecordLineItemInput struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// line_item is the accepted line item.
-	LineItem *v1.LineItem `protobuf:"bytes,1,opt,name=line_item,json=lineItem,proto3" json:"line_item,omitempty"`
-	// total is the bill's total including the line item.
-	Total *money.Money `protobuf:"bytes,2,opt,name=total,proto3" json:"total,omitempty"`
-	// line_item_count is the bill's line item count including the line item; storage keeps the total from the highest
-	// count it has seen.
-	LineItemCount int64 `protobuf:"varint,3,opt,name=line_item_count,json=lineItemCount,proto3" json:"line_item_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RecordLineItemInput) Reset() {
-	*x = RecordLineItemInput{}
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RecordLineItemInput) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RecordLineItemInput) ProtoMessage() {}
-
-func (x *RecordLineItemInput) ProtoReflect() protoreflect.Message {
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RecordLineItemInput.ProtoReflect.Descriptor instead.
-func (*RecordLineItemInput) Descriptor() ([]byte, []int) {
-	return file_fees_workflow_v1_bill_workflow_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *RecordLineItemInput) GetLineItem() *v1.LineItem {
-	if x != nil {
-		return x.LineItem
-	}
-	return nil
-}
-
-func (x *RecordLineItemInput) GetTotal() *money.Money {
-	if x != nil {
-		return x.Total
-	}
-	return nil
-}
-
-func (x *RecordLineItemInput) GetLineItemCount() int64 {
-	if x != nil {
-		return x.LineItemCount
-	}
-	return 0
-}
-
-// FinaliseBillInput was the input of an activity that closed a stored bill. StoreBillInput replaces it.
-//
-// Deprecated: Marked as deprecated in fees/workflow/v1/bill_workflow.proto.
-type FinaliseBillInput struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// bill is the closed bill.
-	Bill *v1.Bill `protobuf:"bytes,1,opt,name=bill,proto3" json:"bill,omitempty"`
-	// line_item_ids are the IDs of the bill's line items; stored line items outside this set are deleted.
-	LineItemIds   []string `protobuf:"bytes,2,rep,name=line_item_ids,json=lineItemIds,proto3" json:"line_item_ids,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FinaliseBillInput) Reset() {
-	*x = FinaliseBillInput{}
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FinaliseBillInput) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FinaliseBillInput) ProtoMessage() {}
-
-func (x *FinaliseBillInput) ProtoReflect() protoreflect.Message {
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FinaliseBillInput.ProtoReflect.Descriptor instead.
-func (*FinaliseBillInput) Descriptor() ([]byte, []int) {
-	return file_fees_workflow_v1_bill_workflow_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *FinaliseBillInput) GetBill() *v1.Bill {
-	if x != nil {
-		return x.Bill
-	}
-	return nil
-}
-
-func (x *FinaliseBillInput) GetLineItemIds() []string {
-	if x != nil {
-		return x.LineItemIds
-	}
-	return nil
-}
-
 // ConvertAmountInput asks for a fee to be converted into a bill's currency.
 type ConvertAmountInput struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -542,7 +393,7 @@ type ConvertAmountInput struct {
 
 func (x *ConvertAmountInput) Reset() {
 	*x = ConvertAmountInput{}
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[8]
+	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -554,7 +405,7 @@ func (x *ConvertAmountInput) String() string {
 func (*ConvertAmountInput) ProtoMessage() {}
 
 func (x *ConvertAmountInput) ProtoReflect() protoreflect.Message {
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[8]
+	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -567,7 +418,7 @@ func (x *ConvertAmountInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConvertAmountInput.ProtoReflect.Descriptor instead.
 func (*ConvertAmountInput) Descriptor() ([]byte, []int) {
-	return file_fees_workflow_v1_bill_workflow_proto_rawDescGZIP(), []int{8}
+	return file_fees_workflow_v1_bill_workflow_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ConvertAmountInput) GetAmount() *money.Money {
@@ -601,7 +452,7 @@ type ConvertAmountResult struct {
 
 func (x *ConvertAmountResult) Reset() {
 	*x = ConvertAmountResult{}
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[9]
+	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -613,7 +464,7 @@ func (x *ConvertAmountResult) String() string {
 func (*ConvertAmountResult) ProtoMessage() {}
 
 func (x *ConvertAmountResult) ProtoReflect() protoreflect.Message {
-	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[9]
+	mi := &file_fees_workflow_v1_bill_workflow_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -626,7 +477,7 @@ func (x *ConvertAmountResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConvertAmountResult.ProtoReflect.Descriptor instead.
 func (*ConvertAmountResult) Descriptor() ([]byte, []int) {
-	return file_fees_workflow_v1_bill_workflow_proto_rawDescGZIP(), []int{9}
+	return file_fees_workflow_v1_bill_workflow_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ConvertAmountResult) GetAmount() *money.Money {
@@ -658,13 +509,10 @@ const file_fees_workflow_v1_bill_workflow_proto_rawDesc = "" +
 	"\x06Limits\x12$\n" +
 	"\x0emax_line_items\x18\x01 \x01(\x05R\fmaxLineItems\x12I\n" +
 	"\x13charge_retry_window\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x11chargeRetryWindow\x12/\n" +
-	"\x14max_line_items_bytes\x18\x03 \x01(\x03R\x11maxLineItemsBytes\"\xbe\x01\n" +
+	"\x14max_line_items_bytes\x18\x03 \x01(\x03R\x11maxLineItemsBytes\"h\n" +
 	"\x11BillWorkflowInput\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\x120\n" +
-	"\x06limits\x18\x02 \x01(\v2\x18.fees.workflow.v1.LimitsR\x06limits\x124\n" +
-	"\n" +
-	"line_items\x18\x03 \x03(\v2\x11.fees.v1.LineItemB\x02\x18\x01R\tlineItems\x12\x1e\n" +
-	"\brecorded\x18\x04 \x01(\bB\x02\x18\x01R\brecorded\"O\n" +
+	"\x06limits\x18\x02 \x01(\v2\x18.fees.workflow.v1.LimitsR\x06limits\"O\n" +
 	"\x10InitialiseResult\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\x12\x18\n" +
 	"\acreated\x18\x02 \x01(\bR\acreated\"e\n" +
@@ -680,14 +528,7 @@ const file_fees_workflow_v1_bill_workflow_proto_rawDesc = "" +
 	"\rLineItemsPage\x120\n" +
 	"\n" +
 	"line_items\x18\x01 \x03(\v2\x11.fees.v1.LineItemR\tlineItems\x12\x12\n" +
-	"\x04more\x18\x02 \x01(\bR\x04more\"\x9b\x01\n" +
-	"\x13RecordLineItemInput\x12.\n" +
-	"\tline_item\x18\x01 \x01(\v2\x11.fees.v1.LineItemR\blineItem\x12(\n" +
-	"\x05total\x18\x02 \x01(\v2\x12.google.type.MoneyR\x05total\x12&\n" +
-	"\x0fline_item_count\x18\x03 \x01(\x03R\rlineItemCount:\x02\x18\x01\"^\n" +
-	"\x11FinaliseBillInput\x12!\n" +
-	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\x12\"\n" +
-	"\rline_item_ids\x18\x02 \x03(\tR\vlineItemIds:\x02\x18\x01\"e\n" +
+	"\x04more\x18\x02 \x01(\bR\x04more\"e\n" +
 	"\x12ConvertAmountInput\x12*\n" +
 	"\x06amount\x18\x01 \x01(\v2\x12.google.type.MoneyR\x06amount\x12#\n" +
 	"\rcurrency_code\x18\x02 \x01(\tR\fcurrencyCode\"\xac\x01\n" +
@@ -709,7 +550,7 @@ func file_fees_workflow_v1_bill_workflow_proto_rawDescGZIP() []byte {
 	return file_fees_workflow_v1_bill_workflow_proto_rawDescData
 }
 
-var file_fees_workflow_v1_bill_workflow_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_fees_workflow_v1_bill_workflow_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_fees_workflow_v1_bill_workflow_proto_goTypes = []any{
 	(*Limits)(nil),                // 0: fees.workflow.v1.Limits
 	(*BillWorkflowInput)(nil),     // 1: fees.workflow.v1.BillWorkflowInput
@@ -717,37 +558,31 @@ var file_fees_workflow_v1_bill_workflow_proto_goTypes = []any{
 	(*StoreBillInput)(nil),        // 3: fees.workflow.v1.StoreBillInput
 	(*LineItemsQuery)(nil),        // 4: fees.workflow.v1.LineItemsQuery
 	(*LineItemsPage)(nil),         // 5: fees.workflow.v1.LineItemsPage
-	(*RecordLineItemInput)(nil),   // 6: fees.workflow.v1.RecordLineItemInput
-	(*FinaliseBillInput)(nil),     // 7: fees.workflow.v1.FinaliseBillInput
-	(*ConvertAmountInput)(nil),    // 8: fees.workflow.v1.ConvertAmountInput
-	(*ConvertAmountResult)(nil),   // 9: fees.workflow.v1.ConvertAmountResult
-	(*durationpb.Duration)(nil),   // 10: google.protobuf.Duration
-	(*v1.Bill)(nil),               // 11: fees.v1.Bill
-	(*v1.LineItem)(nil),           // 12: fees.v1.LineItem
-	(*timestamppb.Timestamp)(nil), // 13: google.protobuf.Timestamp
-	(*money.Money)(nil),           // 14: google.type.Money
+	(*ConvertAmountInput)(nil),    // 6: fees.workflow.v1.ConvertAmountInput
+	(*ConvertAmountResult)(nil),   // 7: fees.workflow.v1.ConvertAmountResult
+	(*durationpb.Duration)(nil),   // 8: google.protobuf.Duration
+	(*v1.Bill)(nil),               // 9: fees.v1.Bill
+	(*v1.LineItem)(nil),           // 10: fees.v1.LineItem
+	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
+	(*money.Money)(nil),           // 12: google.type.Money
 }
 var file_fees_workflow_v1_bill_workflow_proto_depIdxs = []int32{
-	10, // 0: fees.workflow.v1.Limits.charge_retry_window:type_name -> google.protobuf.Duration
-	11, // 1: fees.workflow.v1.BillWorkflowInput.bill:type_name -> fees.v1.Bill
+	8,  // 0: fees.workflow.v1.Limits.charge_retry_window:type_name -> google.protobuf.Duration
+	9,  // 1: fees.workflow.v1.BillWorkflowInput.bill:type_name -> fees.v1.Bill
 	0,  // 2: fees.workflow.v1.BillWorkflowInput.limits:type_name -> fees.workflow.v1.Limits
-	12, // 3: fees.workflow.v1.BillWorkflowInput.line_items:type_name -> fees.v1.LineItem
-	11, // 4: fees.workflow.v1.InitialiseResult.bill:type_name -> fees.v1.Bill
-	11, // 5: fees.workflow.v1.StoreBillInput.bill:type_name -> fees.v1.Bill
-	12, // 6: fees.workflow.v1.StoreBillInput.line_items:type_name -> fees.v1.LineItem
-	13, // 7: fees.workflow.v1.LineItemsQuery.after_time:type_name -> google.protobuf.Timestamp
-	12, // 8: fees.workflow.v1.LineItemsPage.line_items:type_name -> fees.v1.LineItem
-	12, // 9: fees.workflow.v1.RecordLineItemInput.line_item:type_name -> fees.v1.LineItem
-	14, // 10: fees.workflow.v1.RecordLineItemInput.total:type_name -> google.type.Money
-	11, // 11: fees.workflow.v1.FinaliseBillInput.bill:type_name -> fees.v1.Bill
-	14, // 12: fees.workflow.v1.ConvertAmountInput.amount:type_name -> google.type.Money
-	14, // 13: fees.workflow.v1.ConvertAmountResult.amount:type_name -> google.type.Money
-	13, // 14: fees.workflow.v1.ConvertAmountResult.exchange_rate_at:type_name -> google.protobuf.Timestamp
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	9,  // 3: fees.workflow.v1.InitialiseResult.bill:type_name -> fees.v1.Bill
+	9,  // 4: fees.workflow.v1.StoreBillInput.bill:type_name -> fees.v1.Bill
+	10, // 5: fees.workflow.v1.StoreBillInput.line_items:type_name -> fees.v1.LineItem
+	11, // 6: fees.workflow.v1.LineItemsQuery.after_time:type_name -> google.protobuf.Timestamp
+	10, // 7: fees.workflow.v1.LineItemsPage.line_items:type_name -> fees.v1.LineItem
+	12, // 8: fees.workflow.v1.ConvertAmountInput.amount:type_name -> google.type.Money
+	12, // 9: fees.workflow.v1.ConvertAmountResult.amount:type_name -> google.type.Money
+	11, // 10: fees.workflow.v1.ConvertAmountResult.exchange_rate_at:type_name -> google.protobuf.Timestamp
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_fees_workflow_v1_bill_workflow_proto_init() }
@@ -761,7 +596,7 @@ func file_fees_workflow_v1_bill_workflow_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_fees_workflow_v1_bill_workflow_proto_rawDesc), len(file_fees_workflow_v1_bill_workflow_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -85,18 +85,13 @@ func TestStore_StoreBillThenReadIt(t *testing.T) {
 	converted.ExchangeRate = "2.6007999"
 	converted.ExchangeRateAt = timestamppb.New(december.Add(-time.Hour))
 
-	// Accepted by a worker from before conversion existed: no original amount or rate, as it was in the bill's
-	// currency.
-	legacy := lineItem(t, bill, "fee-2", 250)
-	legacy.OriginalAmount, legacy.ExchangeRate = nil, ""
+	inBillCurrency := lineItem(t, bill, "fee-2", 250)
 
-	mustStore(ctx, t, store, bill, converted, legacy)
-	mustStore(ctx, t, store, bill, converted, legacy) // A retried store changes nothing.
-
-	legacy.OriginalAmount, legacy.ExchangeRate = usdAmount(t, 250), "1"
+	mustStore(ctx, t, store, bill, converted, inBillCurrency)
+	mustStore(ctx, t, store, bill, converted, inBillCurrency) // A retried store changes nothing.
 
 	assertStoredBill(ctx, t, store, bill)
-	assertStoredLineItems(ctx, t, store, bill.GetId(), converted, legacy)
+	assertStoredLineItems(ctx, t, store, bill.GetId(), converted, inBillCurrency)
 }
 
 func TestStore_GetBillReportsAMissingBill(t *testing.T) {

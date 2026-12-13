@@ -493,8 +493,8 @@ func TestBillWorkflow_GivesUpOnTheChargeAfterTheRetryWindow(t *testing.T) {
 func TestBillWorkflow_ACloseSignalIsNeverLost(t *testing.T) {
 	t.Parallel()
 
-	// The workflow once continued as new when Temporal suggested it, and a Close signal arriving in the same moment
-	// was lost. It no longer continues as new, so the suggestion changes nothing.
+	// A Close signal arriving as Temporal suggests continuing as new is handled: the workflow never continues as new,
+	// so the suggestion changes nothing.
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
 

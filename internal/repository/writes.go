@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"sdk.encore.dev/v2/storage/postgres"
@@ -112,9 +111,7 @@ func insertLineItem(ctx context.Context, tx *postgres.Tx, item *feesv1.LineItem)
 		return fmt.Errorf("line item amount: %w", err)
 	}
 
-	original, rate := originalAmount(item)
-
-	originalMinor, err := money.MinorUnits(original)
+	originalMinor, err := money.MinorUnits(item.GetOriginalAmount())
 	if err != nil {
 		return fmt.Errorf("line item original amount: %w", err)
 	}
@@ -124,7 +121,8 @@ func insertLineItem(ctx context.Context, tx *postgres.Tx, item *feesv1.LineItem)
 			created_at, original_amount_minor, original_currency_code, exchange_rate, exchange_rate_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::numeric, $11)`,
 		item.GetId(), item.GetBillId(), item.GetIdempotencyKey(), item.GetDescription(), amount,
-		item.GetAmount().GetCurrencyCode(), item.GetCreatedAt().AsTime(), originalMinor, original.GetCurrencyCode(), rate,
+		item.GetAmount().GetCurrencyCode(), item.GetCreatedAt().AsTime(), originalMinor,
+		item.GetOriginalAmount().GetCurrencyCode(), item.GetExchangeRate(),
 		optionalTime(item.GetExchangeRateAt()))
 	if err != nil {
 		return fmt.Errorf("inserting line item %s: %w", item.GetId(), err)
@@ -213,16 +211,6 @@ func enumKeys(values ...protoreflect.Enum) ([]*string, error) {
 	}
 
 	return keys, nil
-}
-
-// originalAmount returns the amount a line item was submitted with and the rate it was converted at. A line item
-// accepted before conversion existed has neither: it was in the bill's currency, at a rate of 1.
-func originalAmount(item *feesv1.LineItem) (*moneypb.Money, string) {
-	if item.GetOriginalAmount() == nil {
-		return item.GetAmount(), "1"
-	}
-
-	return item.GetOriginalAmount(), item.GetExchangeRate()
 }
 
 // optionalTime returns a timestamp as a nullable column value.

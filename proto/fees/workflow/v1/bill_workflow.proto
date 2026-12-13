@@ -27,10 +27,6 @@ message BillWorkflowInput {
   fees.v1.Bill bill = 1;
   // limits bound the bill.
   Limits limits = 2;
-  // line_items carried a run's line items through continue-as-new, which the workflow no longer uses.
-  repeated fees.v1.LineItem line_items = 3 [deprecated = true];
-  // recorded said whether a run's bill had been stored, when the bill was stored as it opened. It no longer is.
-  bool recorded = 4 [deprecated = true];
 }
 
 // InitialiseResult is the bill after the Initialise Update.
@@ -67,30 +63,6 @@ message LineItemsPage {
   repeated fees.v1.LineItem line_items = 1;
   // more is true when line items follow this page.
   bool more = 2;
-}
-
-// RecordLineItemInput was the input of an activity that stored each line item as it was added. The workflow no
-// longer stores line items before the bill closes.
-message RecordLineItemInput {
-  option deprecated = true;
-
-  // line_item is the accepted line item.
-  fees.v1.LineItem line_item = 1;
-  // total is the bill's total including the line item.
-  google.type.Money total = 2;
-  // line_item_count is the bill's line item count including the line item; storage keeps the total from the highest
-  // count it has seen.
-  int64 line_item_count = 3;
-}
-
-// FinaliseBillInput was the input of an activity that closed a stored bill. StoreBillInput replaces it.
-message FinaliseBillInput {
-  option deprecated = true;
-
-  // bill is the closed bill.
-  fees.v1.Bill bill = 1;
-  // line_item_ids are the IDs of the bill's line items; stored line items outside this set are deleted.
-  repeated string line_item_ids = 2;
 }
 
 // ConvertAmountInput asks for a fee to be converted into a bill's currency.
