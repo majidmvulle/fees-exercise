@@ -34,7 +34,7 @@ func NewMux(billService feesv1connect.BillServiceHandler) (*http.ServeMux, error
 	connecthttp.Mount(mux, server)
 
 	rest := http.NewServeMux()
-	if err := vanguard.Mount(rest, server); err != nil {
+	if err := vanguard.Mount(rest, server, vanguard.WithCodec(newRESTCodec)); err != nil {
 		return nil, fmt.Errorf("mounting REST routes: %w", err)
 	}
 
