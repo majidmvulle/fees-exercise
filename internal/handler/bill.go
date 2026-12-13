@@ -116,6 +116,8 @@ func (h *BillHandler) CreateBill(
 	case err != nil:
 		return nil, fromWorkflow(ctx, err)
 	case result.GetCreated():
+		setLocation(ctx, result.GetBill().GetId())
+
 		return &feesv1.CreateBillResponse{Bill: result.GetBill()}, nil
 	default:
 		return existingBill(request, result.GetBill(), wanted)
@@ -238,6 +240,14 @@ func (h *BillHandler) newBill(
 		CloseGracePeriod: grace,
 		Total:            total,
 		CreatedAt:        timestamppb.New(h.now()),
+	}
+}
+
+// setLocation points the response at the bill it created, so REST answers 201 Created with a Location; a repeated
+// create, which returns the existing bill, sets none and stays 200.
+func setLocation(ctx context.Context, billID string) {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok {
+		info.ResponseHeader().Set("Location", "/v1/bills/"+billID)
 	}
 }
 

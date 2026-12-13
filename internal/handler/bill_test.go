@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 	"github.com/majidmvulle/fees-exercise/internal/handler"
 	"github.com/majidmvulle/fees-exercise/internal/money"
 	"github.com/majidmvulle/fees-exercise/internal/repository"
+	"github.com/majidmvulle/fees-exercise/internal/server"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
 )
 
@@ -68,6 +72,57 @@ func TestCreateBill_StartsTheWorkflowWithTheDefaultsApplied(t *testing.T) {
 	}
 
 	assertProtoEqual(t, created, response.GetBill())
+}
+
+func TestCreateBill_OverRESTIsCreatedOnlyWhenItCreates(t *testing.T) {
+	t.Parallel()
+
+	ht := newHandlerTest(t)
+	created := openBill(t)
+
+	gomock.InOrder(
+		ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound),
+		ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(created, nil),
+	)
+	ht.workflows.EXPECT().Initialise(gomock.Any(), gomock.Any()).
+		Return(&workflowv1.InitialiseResult{Bill: created, Created: true}, nil)
+
+	mux, err := server.NewMux(ht.handler)
+	if err != nil {
+		t.Fatalf("NewMux: %v", err)
+	}
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	for _, want := range []struct {
+		status   int
+		location string
+	}{
+		{status: http.StatusCreated, location: "/v1/bills/" + billID},
+		{status: http.StatusOK}, // The repeat returns the bill it already created.
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+			srv.URL+"/v1/customers/"+customerID+"/bills",
+			strings.NewReader(`{"currencyCode":"USD","billingMonth":"2026-12"}`))
+		if err != nil {
+			t.Fatalf("building request: %v", err)
+		}
+
+		request.Header.Set("Content-Type", "application/json")
+
+		response, err := srv.Client().Do(request)
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+
+		_ = response.Body.Close()
+
+		if response.StatusCode != want.status || response.Header.Get("Location") != want.location {
+			t.Errorf("CreateBill over REST = %d with Location %q, want %d with %q", response.StatusCode,
+				response.Header.Get("Location"), want.status, want.location)
+		}
+	}
 }
 
 func TestCreateBill_ARepeatReturnsTheStoredBill(t *testing.T) {
