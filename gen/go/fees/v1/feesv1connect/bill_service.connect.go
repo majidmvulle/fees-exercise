@@ -95,9 +95,11 @@ var (
 
 // BillServiceClient is a client for the fees.v1.BillService service.
 type BillServiceClient interface {
-	// CreateBill opens a bill for a customer's billing period in one currency. Repeating the request
-	// returns the existing bill; a request for the same customer, currency and period_start_at with a
-	// different period_end_at or close_grace_period fails with ALREADY_EXISTS.
+	// CreateBill opens a customer's bill for one calendar month in one currency. Call it at, or before,
+	// the start of the month; the bill accepts fees from the month's start until it is closed. Repeating
+	// the request returns the existing bill; a request for the same customer, currency and month with a
+	// different close_grace_period fails with ALREADY_EXISTS. A month whose end plus grace period has
+	// already passed fails with INVALID_ARGUMENT, unless its bill already exists.
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)
@@ -130,9 +132,11 @@ func NewBillServiceClient(client *connect.Client) BillServiceClient {
 
 // BillServiceHandler is an implementation of the fees.v1.BillService service.
 type BillServiceHandler interface {
-	// CreateBill opens a bill for a customer's billing period in one currency. Repeating the request
-	// returns the existing bill; a request for the same customer, currency and period_start_at with a
-	// different period_end_at or close_grace_period fails with ALREADY_EXISTS.
+	// CreateBill opens a customer's bill for one calendar month in one currency. Call it at, or before,
+	// the start of the month; the bill accepts fees from the month's start until it is closed. Repeating
+	// the request returns the existing bill; a request for the same customer, currency and month with a
+	// different close_grace_period fails with ALREADY_EXISTS. A month whose end plus grace period has
+	// already passed fails with INVALID_ARGUMENT, unless its bill already exists.
 	CreateBill(context.Context, *v1.CreateBillRequest) (*v1.CreateBillResponse, error)
 	// GetBill returns a bill's status and totals.
 	GetBill(context.Context, *v1.GetBillRequest) (*v1.GetBillResponse, error)

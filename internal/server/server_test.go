@@ -7,14 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	"github.com/majidmvulle/fees-exercise/gen/go/fees/v1/feesv1connect"
@@ -31,15 +29,14 @@ func TestNewMux_CreateBillREST(t *testing.T) {
 
 	billService, srv := newTestServer(t)
 	want := &feesv1.CreateBillRequest{
-		CustomerId:    customerID,
-		CurrencyCode:  "OMR",
-		PeriodStartAt: timestamppb.New(mustTime(t, "2026-12-01T00:00:00Z")),
-		PeriodEndAt:   timestamppb.New(mustTime(t, "2027-01-01T00:00:00Z")),
+		CustomerId:   customerID,
+		CurrencyCode: "OMR",
+		BillingMonth: "2026-12",
 	}
 	billService.EXPECT().CreateBill(gomock.Any(), protoEq(want)).Return(&feesv1.CreateBillResponse{}, nil)
 
 	status, _ := doREST(t, srv, http.MethodPost, "/v1/customers/"+customerID+"/bills",
-		`{"currencyCode":"OMR","periodStartAt":"2026-12-01T00:00:00Z","periodEndAt":"2027-01-01T00:00:00Z"}`)
+		`{"currencyCode":"OMR","billingMonth":"2026-12"}`)
 
 	assertStatus(t, http.StatusOK, status)
 }
@@ -171,16 +168,23 @@ func TestNewMux_RejectsInvalidRequestsBeforeTheHandler(t *testing.T) {
 		{name: "bill ID not a UUID", method: http.MethodGet, path: "/v1/bills/not-a-uuid"},
 		{
 			name: "unsupported currency", method: http.MethodPost, path: "/v1/customers/" + customerID + "/bills",
-			body: `{"currencyCode":"EUR","periodStartAt":"2026-12-01T00:00:00Z","periodEndAt":"2027-01-01T00:00:00Z"}`,
+			body: `{"currencyCode":"EUR","billingMonth":"2026-12"}`,
 		},
 		{
-			name: "period ends before it starts", method: http.MethodPost, path: "/v1/customers/" + customerID + "/bills",
-			body: `{"currencyCode":"USD","periodStartAt":"2026-12-01T00:00:00Z","periodEndAt":"2026-11-01T00:00:00Z"}`,
+			name: "billing month missing", method: http.MethodPost, path: "/v1/customers/" + customerID + "/bills",
+			body: `{"currencyCode":"USD"}`,
+		},
+		{
+			name: "billing month 13", method: http.MethodPost, path: "/v1/customers/" + customerID + "/bills",
+			body: `{"currencyCode":"USD","billingMonth":"2026-13"}`,
+		},
+		{
+			name: "billing month as a date", method: http.MethodPost, path: "/v1/customers/" + customerID + "/bills",
+			body: `{"currencyCode":"USD","billingMonth":"2026-12-01"}`,
 		},
 		{
 			name: "grace period over 7 days", method: http.MethodPost, path: "/v1/customers/" + customerID + "/bills",
-			body: `{"currencyCode":"USD","periodStartAt":"2026-12-01T00:00:00Z",` +
-				`"periodEndAt":"2027-01-01T00:00:00Z","closeGracePeriod":"604801s"}`,
+			body: `{"currencyCode":"USD","billingMonth":"2026-12","closeGracePeriod":"604801s"}`,
 		},
 		{
 			name: "zero amount", method: http.MethodPost, path: "/v1/bills/" + billID + "/line-items",
@@ -314,15 +318,4 @@ func assertStatus(t *testing.T, want, got int) {
 
 func protoEq(want proto.Message) gomock.Matcher {
 	return gomock.Cond(func(got proto.Message) bool { return proto.Equal(got, want) })
-}
-
-func mustTime(t *testing.T, value string) time.Time {
-	t.Helper()
-
-	instant, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		t.Fatalf("time %q: %v", value, err)
-	}
-
-	return instant
 }

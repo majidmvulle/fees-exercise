@@ -189,10 +189,10 @@ func (CloseReason) EnumDescriptor() ([]byte, []int) {
 	return file_fees_v1_bill_proto_rawDescGZIP(), []int{2}
 }
 
-// Bill accrues one customer's fees for one billing period, in one currency.
+// Bill accrues one customer's fees for one calendar month (in UTC), in one currency.
 type Bill struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// id is a UUIDv5 derived from customer_id and period_start_at.
+	// id is a UUIDv5 derived from customer_id, currency_code and period_start_at.
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// customer_id identifies the billed customer in the calling system.
 	CustomerId string `protobuf:"bytes,2,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
@@ -200,9 +200,9 @@ type Bill struct {
 	CurrencyCode string `protobuf:"bytes,3,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
 	// status is the bill's lifecycle state: open or closed.
 	Status BillStatus `protobuf:"varint,4,opt,name=status,proto3,enum=fees.v1.BillStatus" json:"status,omitempty"`
-	// period_start_at is the inclusive start of the billing period.
+	// period_start_at is the inclusive start of the billing month: 00:00 UTC on its first day.
 	PeriodStartAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=period_start_at,json=periodStartAt,proto3" json:"period_start_at,omitempty"`
-	// period_end_at is the exclusive end of the billing period.
+	// period_end_at is the exclusive end of the billing month: 00:00 UTC on the next month's first day.
 	PeriodEndAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=period_end_at,json=periodEndAt,proto3" json:"period_end_at,omitempty"`
 	// close_grace_period is how long after period_end_at the bill stays open when no CloseBill arrives.
 	CloseGracePeriod *durationpb.Duration `protobuf:"bytes,7,opt,name=close_grace_period,json=closeGracePeriod,proto3" json:"close_grace_period,omitempty"`

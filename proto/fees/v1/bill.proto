@@ -41,9 +41,9 @@ enum CloseReason {
   CLOSE_REASON_PERIOD_ENDED = 2 [(key) = "period_ended"];
 }
 
-// Bill accrues one customer's fees for one billing period, in one currency.
+// Bill accrues one customer's fees for one calendar month (in UTC), in one currency.
 message Bill {
-  // id is a UUIDv5 derived from customer_id and period_start_at.
+  // id is a UUIDv5 derived from customer_id, currency_code and period_start_at.
   string id = 1;
   // customer_id identifies the billed customer in the calling system.
   string customer_id = 2;
@@ -51,9 +51,9 @@ message Bill {
   string currency_code = 3;
   // status is the bill's lifecycle state: open or closed.
   BillStatus status = 4;
-  // period_start_at is the inclusive start of the billing period.
+  // period_start_at is the inclusive start of the billing month: 00:00 UTC on its first day.
   google.protobuf.Timestamp period_start_at = 5;
-  // period_end_at is the exclusive end of the billing period.
+  // period_end_at is the exclusive end of the billing month: 00:00 UTC on the next month's first day.
   google.protobuf.Timestamp period_end_at = 6;
   // close_grace_period is how long after period_end_at the bill stays open when no CloseBill arrives.
   google.protobuf.Duration close_grace_period = 7;

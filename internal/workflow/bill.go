@@ -27,6 +27,8 @@ const (
 	ErrorTypeBillNotReady = "BillNotReady"
 	// ErrorTypeBillClosed: the bill no longer accepts line items.
 	ErrorTypeBillClosed = "BillClosed"
+	// ErrorTypePeriodNotStarted: the bill's billing period has not started, so it does not accept line items yet.
+	ErrorTypePeriodNotStarted = "PeriodNotStarted"
 	// ErrorTypeInvalidLineItem: the amount has the wrong currency, is not positive, or would overflow the total.
 	ErrorTypeInvalidLineItem = "InvalidLineItem"
 	// ErrorTypeIdempotencyKeyReused: the key belongs to a line item with a different description or amount.
