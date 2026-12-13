@@ -305,6 +305,43 @@ func TestNewMux_RejectsInvalidRequestsBeforeTheHandler(t *testing.T) {
 	}
 }
 
+func TestNewMux_RESTErrorsOmitEmptyFields(t *testing.T) {
+	t.Parallel()
+
+	_, srv := newTestServer(t)
+
+	status, body := doREST(t, srv, http.MethodPost, "/v1/customers/"+customerID+"/bills",
+		`{"currencyCode":"EUR","billingMonth":"2026-12"}`)
+
+	assertStatus(t, http.StatusBadRequest, status)
+
+	if strings.Contains(body, "null") {
+		t.Errorf("error body has empty fields: %s", body)
+	}
+
+	for _, want := range []string{`/buf.validate.Violations"`, `"ruleId":"string.in"`, `"fieldName":"currency_code"`} {
+		if !strings.Contains(strings.ReplaceAll(body, " ", ""), want) {
+			t.Errorf("error body %s lacks %s", body, want)
+		}
+	}
+}
+
+func TestNewMux_RESTResponsesKeepEmptyFields(t *testing.T) {
+	t.Parallel()
+
+	billService, srv := newTestServer(t)
+	billService.EXPECT().GetBill(gomock.Any(), gomock.Any()).
+		Return(&feesv1.GetBillResponse{Bill: &feesv1.Bill{Id: billID}}, nil)
+
+	_, body := doREST(t, srv, http.MethodGet, "/v1/bills/"+billID, "")
+
+	for _, want := range []string{`"lineItemCount":"0"`, `"closedAt":null`} {
+		if !strings.Contains(strings.ReplaceAll(body, " ", ""), want) {
+			t.Errorf("response %s lacks %s: a successful response still shows every field", body, want)
+		}
+	}
+}
+
 func TestNewMux_MapsErrorCodesToHTTPStatuses(t *testing.T) {
 	t.Parallel()
 
