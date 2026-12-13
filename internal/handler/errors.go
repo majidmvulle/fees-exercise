@@ -23,27 +23,31 @@ const (
 
 // Reasons in ErrorInfo. Clients branch on these, never on messages, so they are part of the contract.
 const (
-	ReasonBillNotFound         = "BILL_NOT_FOUND"
-	ReasonBillExists           = "BILL_EXISTS"
-	ReasonBillNotReady         = "BILL_NOT_READY"
-	ReasonBillClosed           = "BILL_CLOSED"
-	ReasonInvalidLineItem      = "INVALID_LINE_ITEM"
-	ReasonIdempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED"
-	ReasonTooManyLineItems     = "TOO_MANY_LINE_ITEMS"
-	ReasonInvalidPageToken     = "INVALID_PAGE_TOKEN"
-	ReasonInvalidPeriod        = "INVALID_PERIOD"
-	ReasonStorageUnavailable   = "STORAGE_UNAVAILABLE"
-	ReasonWorkflowUnavailable  = "WORKFLOW_UNAVAILABLE"
+	ReasonBillNotFound            = "BILL_NOT_FOUND"
+	ReasonBillExists              = "BILL_EXISTS"
+	ReasonBillNotReady            = "BILL_NOT_READY"
+	ReasonBillClosed              = "BILL_CLOSED"
+	ReasonPeriodNotStarted        = "PERIOD_NOT_STARTED"
+	ReasonInvalidLineItem         = "INVALID_LINE_ITEM"
+	ReasonIdempotencyKeyReused    = "IDEMPOTENCY_KEY_REUSED"
+	ReasonTooManyLineItems        = "TOO_MANY_LINE_ITEMS"
+	ReasonInvalidPageToken        = "INVALID_PAGE_TOKEN"
+	ReasonInvalidPeriod           = "INVALID_PERIOD"
+	ReasonStorageUnavailable      = "STORAGE_UNAVAILABLE"
+	ReasonExchangeRateUnavailable = "EXCHANGE_RATE_UNAVAILABLE"
+	ReasonWorkflowUnavailable     = "WORKFLOW_UNAVAILABLE"
 )
 
 // workflowRejections maps the bill workflow's error types to what the client sees.
 var workflowRejections = map[string]workflowRejection{
-	workflow.ErrorTypeBillNotReady:         {connect.CodeUnavailable, ReasonBillNotReady},
-	workflow.ErrorTypeBillClosed:           {connect.CodeFailedPrecondition, ReasonBillClosed},
-	workflow.ErrorTypeInvalidLineItem:      {connect.CodeInvalidArgument, ReasonInvalidLineItem},
-	workflow.ErrorTypeIdempotencyKeyReused: {connect.CodeAlreadyExists, ReasonIdempotencyKeyReused},
-	workflow.ErrorTypeTooManyLineItems:     {connect.CodeResourceExhausted, ReasonTooManyLineItems},
-	workflow.ErrorTypeStorageUnavailable:   {connect.CodeUnavailable, ReasonStorageUnavailable},
+	workflow.ErrorTypeBillNotReady:            {connect.CodeUnavailable, ReasonBillNotReady},
+	workflow.ErrorTypeBillClosed:              {connect.CodeFailedPrecondition, ReasonBillClosed},
+	workflow.ErrorTypePeriodNotStarted:        {connect.CodeFailedPrecondition, ReasonPeriodNotStarted},
+	workflow.ErrorTypeInvalidLineItem:         {connect.CodeInvalidArgument, ReasonInvalidLineItem},
+	workflow.ErrorTypeIdempotencyKeyReused:    {connect.CodeAlreadyExists, ReasonIdempotencyKeyReused},
+	workflow.ErrorTypeTooManyLineItems:        {connect.CodeResourceExhausted, ReasonTooManyLineItems},
+	workflow.ErrorTypeStorageUnavailable:      {connect.CodeUnavailable, ReasonStorageUnavailable},
+	workflow.ErrorTypeExchangeRateUnavailable: {connect.CodeUnavailable, ReasonExchangeRateUnavailable},
 }
 
 // workflowRejection is the Connect code and reason for an error type the bill workflow reports.

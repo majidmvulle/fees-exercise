@@ -8,9 +8,12 @@ import (
 
 	"go.temporal.io/sdk/temporal"
 	"go.uber.org/mock/gomock"
+	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
+	"github.com/majidmvulle/fees-exercise/internal/exchange"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
 )
 
@@ -19,7 +22,7 @@ func TestActivities_PassWritesToTheStore(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	store := NewMockBillStore(ctrl)
-	activities := workflow.NewActivities(store, NewMockPaymentProvider(ctrl))
+	activities := workflow.NewActivities(store, NewMockPaymentProvider(ctrl), NewMockExchangeRates(ctrl))
 
 	bill := newBill(t)
 	item := lineItem(t, "fee-1", "Wire fee", 1500)
@@ -58,7 +61,7 @@ func TestActivities_ReturnStoreErrors(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	store := NewMockBillStore(ctrl)
-	activities := workflow.NewActivities(store, NewMockPaymentProvider(ctrl))
+	activities := workflow.NewActivities(store, NewMockPaymentProvider(ctrl), NewMockExchangeRates(ctrl))
 	bill := newBill(t)
 
 	store.EXPECT().InsertBill(gomock.Any(), gomock.Any()).Return(errDatabase)
@@ -104,7 +107,7 @@ func TestActivities_ChargeBill(t *testing.T) {
 
 			ctrl := gomock.NewController(t)
 			payments := NewMockPaymentProvider(ctrl)
-			activities := workflow.NewActivities(NewMockBillStore(ctrl), payments)
+			activities := workflow.NewActivities(NewMockBillStore(ctrl), payments, NewMockExchangeRates(ctrl))
 			bill := newBill(t)
 
 			payments.EXPECT().Charge(gomock.Any(), protoEq(bill)).Return(tt.chargeErr)
@@ -132,25 +135,23 @@ func TestBillID(t *testing.T) {
 	periodStart := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	dubai := time.FixedZone("GST", 4*60*60)
 
-	id := workflow.BillID(customerID, usd, periodStart)
+	id := workflow.BillID(customerID, periodStart)
 
 	if len(id) != 36 || id[14] != '5' {
 		t.Errorf("BillID = %q, want a UUIDv5", id)
 	}
 
-	if again := workflow.BillID(customerID, usd, periodStart); again != id {
+	if again := workflow.BillID(customerID, periodStart); again != id {
 		t.Errorf("BillID is not deterministic: %s then %s", id, again)
 	}
 
-	if sameInstant := workflow.BillID(customerID, usd, periodStart.In(dubai)); sameInstant != id {
+	if sameInstant := workflow.BillID(customerID, periodStart.In(dubai)); sameInstant != id {
 		t.Errorf("BillID depends on the time zone: %s for UTC, %s for GST", id, sameInstant)
 	}
 
 	others := map[string]string{
-		"other customer": workflow.BillID("cust_43", usd, periodStart),
-		"other currency": workflow.BillID(customerID, "GEL", periodStart),
-		"other period":   workflow.BillID(customerID, usd, periodStart.AddDate(0, 1, 0)),
-		"joined fields":  workflow.BillID("cust_4", "2USD", periodStart),
+		"other customer": workflow.BillID("cust_43", periodStart),
+		"other period":   workflow.BillID(customerID, periodStart.AddDate(0, 1, 0)),
 	}
 
 	for name, other := range others {
@@ -160,10 +161,81 @@ func TestBillID(t *testing.T) {
 	}
 }
 
+func TestActivities_ConvertAmount(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	rates := NewMockExchangeRates(ctrl)
+	activities := workflow.NewActivities(NewMockBillStore(ctrl), NewMockPaymentProvider(ctrl), rates)
+	published := time.Date(2026, 12, 13, 0, 2, 32, 0, time.UTC)
+
+	rates.EXPECT().Rate(gomock.Any(), gel, usd).Return(exchange.Rate{Value: rateGELToUSD, PublishedAt: published}, nil)
+
+	result, err := activities.ConvertAmount(t.Context(), &workflowv1.ConvertAmountInput{
+		Amount: &moneypb.Money{CurrencyCode: gel, Units: 10}, CurrencyCode: usd,
+	})
+	if err != nil {
+		t.Fatalf("ConvertAmount: %v", err)
+	}
+
+	want := &workflowv1.ConvertAmountResult{
+		Amount:         &moneypb.Money{CurrencyCode: usd, Units: 3, Nanos: 850_000_000},
+		ExchangeRate:   rateGELToUSD,
+		ExchangeRateAt: timestamppb.New(published),
+	}
+	if !proto.Equal(result, want) {
+		t.Errorf("ConvertAmount = %v, want %v", result, want)
+	}
+}
+
+func TestActivities_ConvertAmountFails(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		rate             exchange.Rate
+		rateErr          error
+		wantNonRetryable bool
+	}{
+		{name: "provider down, retried", rateErr: exchange.ErrUnavailable},
+		{name: "no rate for the pair, not retried", rateErr: exchange.ErrUnsupportedPair, wantNonRetryable: true},
+		{name: "provider sent a bad rate, retried", rate: exchange.Rate{Value: "-1"}},
+		{name: "result too large, not retried", rate: exchange.Rate{Value: "1000000000000"}, wantNonRetryable: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctrl := gomock.NewController(t)
+			rates := NewMockExchangeRates(ctrl)
+			activities := workflow.NewActivities(NewMockBillStore(ctrl), NewMockPaymentProvider(ctrl), rates)
+
+			rates.EXPECT().Rate(gomock.Any(), gel, usd).Return(tt.rate, tt.rateErr)
+
+			_, err := activities.ConvertAmount(t.Context(), &workflowv1.ConvertAmountInput{
+				Amount: &moneypb.Money{CurrencyCode: gel, Units: 90_000_000_000}, CurrencyCode: usd,
+			})
+			if err == nil {
+				t.Fatal("ConvertAmount succeeded, want an error")
+			}
+
+			var appErr *temporal.ApplicationError
+
+			nonRetryable := errors.As(err, &appErr) && appErr.NonRetryable() &&
+				appErr.Type() == workflow.ErrorTypeInvalidLineItem
+			if nonRetryable != tt.wantNonRetryable {
+				t.Errorf("ConvertAmount error = %v, want non-retryable %s: %t", err, workflow.ErrorTypeInvalidLineItem,
+					tt.wantNonRetryable)
+			}
+		})
+	}
+}
+
 func TestWorkflowID(t *testing.T) {
 	t.Parallel()
 
-	id := workflow.BillID(customerID, usd, startTime)
+	id := workflow.BillID(customerID, startTime)
 	if got, want := workflow.WorkflowID(id), "bill-"+id; got != want {
 		t.Errorf("WorkflowID = %q, want %q", got, want)
 	}

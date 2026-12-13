@@ -6,15 +6,17 @@ import "buf/validate/validate.proto";
 import "fees/v1/bill.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/duration.proto";
-import "google/protobuf/timestamp.proto";
 import "google/type/money.proto";
 
 // BillService opens bills, accrues fees on them and closes them at the end of the billing period.
 // Each bill is backed by one Temporal workflow.
 service BillService {
-  // CreateBill opens a bill for a customer's billing period in one currency. Repeating the request
-  // returns the existing bill; a request for the same customer, currency and period_start_at with a
-  // different period_end_at or close_grace_period fails with ALREADY_EXISTS.
+  // CreateBill opens a customer's bill for one calendar month, totalled in one currency. Call it at, or
+  // before, the start of the month; the bill accepts fees from the month's start until it is closed. A
+  // customer has one bill per month: repeating the request returns the existing bill, and a request for
+  // the same customer and month with a different currency_code or close_grace_period fails with
+  // ALREADY_EXISTS. A month whose end plus grace period has
+  // already passed fails with INVALID_ARGUMENT, unless its bill already exists.
   rpc CreateBill(CreateBillRequest) returns (CreateBillResponse) {
     option (google.api.http) = {
       post: "/v1/customers/{customer_id}/bills"
@@ -27,8 +29,8 @@ service BillService {
     option (google.api.http) = {get: "/v1/bills/{bill_id}"};
   }
 
-  // GetCurrentBill returns the customer's open bill in a currency that accepts fees now, so fee producers
-  // needn't track bill IDs: its period has started and the grace period after its end has not run out. If
+  // GetCurrentBill returns the customer's open bill that accepts fees now, so fee producers needn't
+  // track bill IDs: its period has started and the grace period after its end has not run out. If
   // several do, such as last period's bill in its grace period and this period's, the latest period start wins.
   // Fails with NOT_FOUND if there is none.
   rpc GetCurrentBill(GetCurrentBillRequest) returns (GetCurrentBillResponse) {
@@ -44,10 +46,11 @@ service BillService {
     };
   }
 
-  // AddLineItem accrues a fee on an open bill and returns once it is durably recorded. Fails with
-  // FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount's currency differs
-  // from the bill's or has more precision than the currency allows, and ALREADY_EXISTS if the
-  // idempotency key was used for a different line item.
+  // AddLineItem accrues a fee on an open bill and returns once it is durably recorded. A fee in another
+  // currency than the bill's is converted at the current exchange rate, which the line item records.
+  // Fails with FAILED_PRECONDITION if the bill is closed, INVALID_ARGUMENT if the amount has more
+  // precision than its currency allows, UNAVAILABLE if no exchange rate could be fetched, and
+  // ALREADY_EXISTS if the idempotency key was used for a different line item.
   rpc AddLineItem(AddLineItemRequest) returns (AddLineItemResponse) {
     option (google.api.http) = {
       post: "/v1/bills/{bill_id}/line-items"
@@ -73,15 +76,10 @@ service BillService {
 
 // CreateBillRequest opens a bill.
 message CreateBillRequest {
-  option (buf.validate.message).cel = {
-    id: "period_end_after_start"
-    message: "period_end_at must be after period_start_at"
-    expression: "this.period_end_at > this.period_start_at"
-  };
-
   // customer_id identifies the billed customer in the calling system.
   string customer_id = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"];
-  // currency_code is the bill's ISO 4217 currency.
+  // currency_code is the ISO 4217 currency the bill is totalled and charged in. Fees in other
+  // currencies are converted into it.
   string currency_code = 2 [(buf.validate.field).string = {
     in: [
       "GEL",
@@ -89,10 +87,10 @@ message CreateBillRequest {
       "OMR"
     ]
   }];
-  // period_start_at is the inclusive start of the billing period.
-  google.protobuf.Timestamp period_start_at = 3 [(buf.validate.field).required = true];
-  // period_end_at is the exclusive end of the billing period.
-  google.protobuf.Timestamp period_end_at = 4 [(buf.validate.field).required = true];
+  // billing_month is the calendar month billed, as YYYY-MM. Months run from 00:00 UTC on the first
+  // day to 00:00 UTC on the first day of the next; the bill's period_start_at and period_end_at are
+  // derived from it.
+  string billing_month = 6 [(buf.validate.field).string.pattern = "^[0-9]{4}-(0[1-9]|1[0-2])$"];
   // close_grace_period overrides the service's default grace period for this bill, from 0 to 7 days.
   google.protobuf.Duration close_grace_period = 5 [(buf.validate.field).duration = {
     gte: {}
@@ -118,19 +116,10 @@ message GetBillResponse {
   Bill bill = 1;
 }
 
-// GetCurrentBillRequest identifies a customer and the currency of the bill wanted.
+// GetCurrentBillRequest identifies a customer.
 message GetCurrentBillRequest {
   // customer_id is the customer whose open bill to return.
   string customer_id = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"];
-  // currency_code is the ISO 4217 currency of the bill to return. A customer can hold open bills in several
-  // currencies, and a fee can only go on a bill in its own.
-  string currency_code = 2 [(buf.validate.field).string = {
-    in: [
-      "GEL",
-      "USD",
-      "OMR"
-    ]
-  }];
 }
 
 // GetCurrentBillResponse returns a customer's open bill.
@@ -148,7 +137,7 @@ message ListBillsRequest {
   }];
   // status limits the list to bills in this state when set.
   BillStatus status = 2 [(buf.validate.field).enum.defined_only = true];
-  // currency_code limits the list to bills in this currency when set.
+  // currency_code limits the list to bills totalled in this currency when set.
   string currency_code = 3 [(buf.validate.field) = {
     string: {
       in: [
@@ -190,7 +179,7 @@ message AddLineItemRequest {
     min_len: 1
     max_len: 256
   }];
-  // amount is the fee: positive, in the bill's currency, in whole minor units of that currency.
+  // amount is the fee: positive, in whole minor units of its currency, which may differ from the bill's.
   google.type.Money amount = 4 [
     (buf.validate.field).required = true,
     (buf.validate.field).cel = {

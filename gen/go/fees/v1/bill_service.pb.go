@@ -13,7 +13,6 @@ import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
-	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -31,12 +30,13 @@ type CreateBillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// customer_id identifies the billed customer in the calling system.
 	CustomerId string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
-	// currency_code is the bill's ISO 4217 currency.
+	// currency_code is the ISO 4217 currency the bill is totalled and charged in. Fees in other
+	// currencies are converted into it.
 	CurrencyCode string `protobuf:"bytes,2,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
-	// period_start_at is the inclusive start of the billing period.
-	PeriodStartAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=period_start_at,json=periodStartAt,proto3" json:"period_start_at,omitempty"`
-	// period_end_at is the exclusive end of the billing period.
-	PeriodEndAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=period_end_at,json=periodEndAt,proto3" json:"period_end_at,omitempty"`
+	// billing_month is the calendar month billed, as YYYY-MM. Months run from 00:00 UTC on the first
+	// day to 00:00 UTC on the first day of the next; the bill's period_start_at and period_end_at are
+	// derived from it.
+	BillingMonth string `protobuf:"bytes,6,opt,name=billing_month,json=billingMonth,proto3" json:"billing_month,omitempty"`
 	// close_grace_period overrides the service's default grace period for this bill, from 0 to 7 days.
 	CloseGracePeriod *durationpb.Duration `protobuf:"bytes,5,opt,name=close_grace_period,json=closeGracePeriod,proto3" json:"close_grace_period,omitempty"`
 	unknownFields    protoimpl.UnknownFields
@@ -87,18 +87,11 @@ func (x *CreateBillRequest) GetCurrencyCode() string {
 	return ""
 }
 
-func (x *CreateBillRequest) GetPeriodStartAt() *timestamppb.Timestamp {
+func (x *CreateBillRequest) GetBillingMonth() string {
 	if x != nil {
-		return x.PeriodStartAt
+		return x.BillingMonth
 	}
-	return nil
-}
-
-func (x *CreateBillRequest) GetPeriodEndAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.PeriodEndAt
-	}
-	return nil
+	return ""
 }
 
 func (x *CreateBillRequest) GetCloseGracePeriod() *durationpb.Duration {
@@ -246,14 +239,11 @@ func (x *GetBillResponse) GetBill() *Bill {
 	return nil
 }
 
-// GetCurrentBillRequest identifies a customer and the currency of the bill wanted.
+// GetCurrentBillRequest identifies a customer.
 type GetCurrentBillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// customer_id is the customer whose open bill to return.
-	CustomerId string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
-	// currency_code is the ISO 4217 currency of the bill to return. A customer can hold open bills in several
-	// currencies, and a fee can only go on a bill in its own.
-	CurrencyCode  string `protobuf:"bytes,2,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
+	CustomerId    string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -291,13 +281,6 @@ func (*GetCurrentBillRequest) Descriptor() ([]byte, []int) {
 func (x *GetCurrentBillRequest) GetCustomerId() string {
 	if x != nil {
 		return x.CustomerId
-	}
-	return ""
-}
-
-func (x *GetCurrentBillRequest) GetCurrencyCode() string {
-	if x != nil {
-		return x.CurrencyCode
 	}
 	return ""
 }
@@ -355,7 +338,7 @@ type ListBillsRequest struct {
 	CustomerId string `protobuf:"bytes,1,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
 	// status limits the list to bills in this state when set.
 	Status BillStatus `protobuf:"varint,2,opt,name=status,proto3,enum=fees.v1.BillStatus" json:"status,omitempty"`
-	// currency_code limits the list to bills in this currency when set.
+	// currency_code limits the list to bills totalled in this currency when set.
 	CurrencyCode string `protobuf:"bytes,3,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
 	// page_size is the most bills to return, from 1 to 200; 0 means 50.
 	PageSize int32 `protobuf:"varint,4,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
@@ -494,7 +477,7 @@ type AddLineItemRequest struct {
 	IdempotencyKey string `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	// description says what the fee is for.
 	Description string `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	// amount is the fee: positive, in the bill's currency, in whole minor units of that currency.
+	// amount is the fee: positive, in whole minor units of its currency, which may differ from the bill's.
 	Amount        *money.Money `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -819,25 +802,22 @@ var File_fees_v1_bill_service_proto protoreflect.FileDescriptor
 
 const file_fees_v1_bill_service_proto_rawDesc = "" +
 	"\n" +
-	"\x1afees/v1/bill_service.proto\x12\afees.v1\x1a\x1bbuf/validate/validate.proto\x1a\x12fees/v1/bill.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\xf1\x03\n" +
+	"\x1afees/v1/bill_service.proto\x12\afees.v1\x1a\x1bbuf/validate/validate.proto\x1a\x12fees/v1/bill.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x17google/type/money.proto\"\xae\x02\n" +
 	"\x11CreateBillRequest\x12=\n" +
 	"\vcustomer_id\x18\x01 \x01(\tB\x1c\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\n" +
 	"customerId\x129\n" +
-	"\rcurrency_code\x18\x02 \x01(\tB\x14\xbaH\x11r\x0fR\x03GELR\x03USDR\x03OMRR\fcurrencyCode\x12J\n" +
-	"\x0fperiod_start_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\rperiodStartAt\x12F\n" +
-	"\rperiod_end_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampB\x06\xbaH\x03\xc8\x01\x01R\vperiodEndAt\x12W\n" +
-	"\x12close_grace_period\x18\x05 \x01(\v2\x19.google.protobuf.DurationB\x0e\xbaH\v\xaa\x01\b\"\x04\b\x80\xf5$2\x00R\x10closeGracePeriod:u\xbaHr\x1ap\n" +
-	"\x16period_end_after_start\x12+period_end_at must be after period_start_at\x1a)this.period_end_at > this.period_start_at\"7\n" +
+	"\rcurrency_code\x18\x02 \x01(\tB\x14\xbaH\x11r\x0fR\x03GELR\x03USDR\x03OMRR\fcurrencyCode\x12F\n" +
+	"\rbilling_month\x18\x06 \x01(\tB!\xbaH\x1er\x1c2\x1a^[0-9]{4}-(0[1-9]|1[0-2])$R\fbillingMonth\x12W\n" +
+	"\x12close_grace_period\x18\x05 \x01(\v2\x19.google.protobuf.DurationB\x0e\xbaH\v\xaa\x01\b\"\x04\b\x80\xf5$2\x00R\x10closeGracePeriod\"7\n" +
 	"\x12CreateBillResponse\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"3\n" +
 	"\x0eGetBillRequest\x12!\n" +
 	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\"4\n" +
 	"\x0fGetBillResponse\x12!\n" +
-	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"\x91\x01\n" +
+	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"V\n" +
 	"\x15GetCurrentBillRequest\x12=\n" +
 	"\vcustomer_id\x18\x01 \x01(\tB\x1c\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\n" +
-	"customerId\x129\n" +
-	"\rcurrency_code\x18\x02 \x01(\tB\x14\xbaH\x11r\x0fR\x03GELR\x03USDR\x03OMRR\fcurrencyCode\";\n" +
+	"customerId\";\n" +
 	"\x16GetCurrentBillResponse\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"\x91\x02\n" +
 	"\x10ListBillsRequest\x12@\n" +
@@ -915,45 +895,42 @@ var file_fees_v1_bill_service_proto_goTypes = []any{
 	(*ListBillLineItemsResponse)(nil), // 11: fees.v1.ListBillLineItemsResponse
 	(*CloseBillRequest)(nil),          // 12: fees.v1.CloseBillRequest
 	(*CloseBillResponse)(nil),         // 13: fees.v1.CloseBillResponse
-	(*timestamppb.Timestamp)(nil),     // 14: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),       // 15: google.protobuf.Duration
-	(*Bill)(nil),                      // 16: fees.v1.Bill
-	(BillStatus)(0),                   // 17: fees.v1.BillStatus
-	(*money.Money)(nil),               // 18: google.type.Money
-	(*LineItem)(nil),                  // 19: fees.v1.LineItem
+	(*durationpb.Duration)(nil),       // 14: google.protobuf.Duration
+	(*Bill)(nil),                      // 15: fees.v1.Bill
+	(BillStatus)(0),                   // 16: fees.v1.BillStatus
+	(*money.Money)(nil),               // 17: google.type.Money
+	(*LineItem)(nil),                  // 18: fees.v1.LineItem
 }
 var file_fees_v1_bill_service_proto_depIdxs = []int32{
-	14, // 0: fees.v1.CreateBillRequest.period_start_at:type_name -> google.protobuf.Timestamp
-	14, // 1: fees.v1.CreateBillRequest.period_end_at:type_name -> google.protobuf.Timestamp
-	15, // 2: fees.v1.CreateBillRequest.close_grace_period:type_name -> google.protobuf.Duration
-	16, // 3: fees.v1.CreateBillResponse.bill:type_name -> fees.v1.Bill
-	16, // 4: fees.v1.GetBillResponse.bill:type_name -> fees.v1.Bill
-	16, // 5: fees.v1.GetCurrentBillResponse.bill:type_name -> fees.v1.Bill
-	17, // 6: fees.v1.ListBillsRequest.status:type_name -> fees.v1.BillStatus
-	16, // 7: fees.v1.ListBillsResponse.bills:type_name -> fees.v1.Bill
-	18, // 8: fees.v1.AddLineItemRequest.amount:type_name -> google.type.Money
-	19, // 9: fees.v1.AddLineItemResponse.line_item:type_name -> fees.v1.LineItem
-	16, // 10: fees.v1.AddLineItemResponse.bill:type_name -> fees.v1.Bill
-	19, // 11: fees.v1.ListBillLineItemsResponse.line_items:type_name -> fees.v1.LineItem
-	0,  // 12: fees.v1.BillService.CreateBill:input_type -> fees.v1.CreateBillRequest
-	2,  // 13: fees.v1.BillService.GetBill:input_type -> fees.v1.GetBillRequest
-	4,  // 14: fees.v1.BillService.GetCurrentBill:input_type -> fees.v1.GetCurrentBillRequest
-	6,  // 15: fees.v1.BillService.ListBills:input_type -> fees.v1.ListBillsRequest
-	8,  // 16: fees.v1.BillService.AddLineItem:input_type -> fees.v1.AddLineItemRequest
-	10, // 17: fees.v1.BillService.ListBillLineItems:input_type -> fees.v1.ListBillLineItemsRequest
-	12, // 18: fees.v1.BillService.CloseBill:input_type -> fees.v1.CloseBillRequest
-	1,  // 19: fees.v1.BillService.CreateBill:output_type -> fees.v1.CreateBillResponse
-	3,  // 20: fees.v1.BillService.GetBill:output_type -> fees.v1.GetBillResponse
-	5,  // 21: fees.v1.BillService.GetCurrentBill:output_type -> fees.v1.GetCurrentBillResponse
-	7,  // 22: fees.v1.BillService.ListBills:output_type -> fees.v1.ListBillsResponse
-	9,  // 23: fees.v1.BillService.AddLineItem:output_type -> fees.v1.AddLineItemResponse
-	11, // 24: fees.v1.BillService.ListBillLineItems:output_type -> fees.v1.ListBillLineItemsResponse
-	13, // 25: fees.v1.BillService.CloseBill:output_type -> fees.v1.CloseBillResponse
-	19, // [19:26] is the sub-list for method output_type
-	12, // [12:19] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	14, // 0: fees.v1.CreateBillRequest.close_grace_period:type_name -> google.protobuf.Duration
+	15, // 1: fees.v1.CreateBillResponse.bill:type_name -> fees.v1.Bill
+	15, // 2: fees.v1.GetBillResponse.bill:type_name -> fees.v1.Bill
+	15, // 3: fees.v1.GetCurrentBillResponse.bill:type_name -> fees.v1.Bill
+	16, // 4: fees.v1.ListBillsRequest.status:type_name -> fees.v1.BillStatus
+	15, // 5: fees.v1.ListBillsResponse.bills:type_name -> fees.v1.Bill
+	17, // 6: fees.v1.AddLineItemRequest.amount:type_name -> google.type.Money
+	18, // 7: fees.v1.AddLineItemResponse.line_item:type_name -> fees.v1.LineItem
+	15, // 8: fees.v1.AddLineItemResponse.bill:type_name -> fees.v1.Bill
+	18, // 9: fees.v1.ListBillLineItemsResponse.line_items:type_name -> fees.v1.LineItem
+	0,  // 10: fees.v1.BillService.CreateBill:input_type -> fees.v1.CreateBillRequest
+	2,  // 11: fees.v1.BillService.GetBill:input_type -> fees.v1.GetBillRequest
+	4,  // 12: fees.v1.BillService.GetCurrentBill:input_type -> fees.v1.GetCurrentBillRequest
+	6,  // 13: fees.v1.BillService.ListBills:input_type -> fees.v1.ListBillsRequest
+	8,  // 14: fees.v1.BillService.AddLineItem:input_type -> fees.v1.AddLineItemRequest
+	10, // 15: fees.v1.BillService.ListBillLineItems:input_type -> fees.v1.ListBillLineItemsRequest
+	12, // 16: fees.v1.BillService.CloseBill:input_type -> fees.v1.CloseBillRequest
+	1,  // 17: fees.v1.BillService.CreateBill:output_type -> fees.v1.CreateBillResponse
+	3,  // 18: fees.v1.BillService.GetBill:output_type -> fees.v1.GetBillResponse
+	5,  // 19: fees.v1.BillService.GetCurrentBill:output_type -> fees.v1.GetCurrentBillResponse
+	7,  // 20: fees.v1.BillService.ListBills:output_type -> fees.v1.ListBillsResponse
+	9,  // 21: fees.v1.BillService.AddLineItem:output_type -> fees.v1.AddLineItemResponse
+	11, // 22: fees.v1.BillService.ListBillLineItems:output_type -> fees.v1.ListBillLineItemsResponse
+	13, // 23: fees.v1.BillService.CloseBill:output_type -> fees.v1.CloseBillResponse
+	17, // [17:24] is the sub-list for method output_type
+	10, // [10:17] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_fees_v1_bill_service_proto_init() }
