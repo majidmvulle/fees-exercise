@@ -74,9 +74,6 @@ service BillService {
 
 // CreateBillRequest opens a bill.
 message CreateBillRequest {
-  reserved 3, 4;
-  reserved "period_start_at", "period_end_at";
-
   // customer_id identifies the billed customer in the calling system.
   string customer_id = 1 [(buf.validate.field).string.pattern = "^[A-Za-z0-9_-]{1,64}$"];
   // currency_code is the bill's ISO 4217 currency.

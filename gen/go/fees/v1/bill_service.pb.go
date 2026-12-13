@@ -811,13 +811,13 @@ var File_fees_v1_bill_service_proto protoreflect.FileDescriptor
 
 const file_fees_v1_bill_service_proto_rawDesc = "" +
 	"\n" +
-	"\x1afees/v1/bill_service.proto\x12\afees.v1\x1a\x1bbuf/validate/validate.proto\x1a\x12fees/v1/bill.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x17google/type/money.proto\"\xda\x02\n" +
+	"\x1afees/v1/bill_service.proto\x12\afees.v1\x1a\x1bbuf/validate/validate.proto\x1a\x12fees/v1/bill.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x17google/type/money.proto\"\xae\x02\n" +
 	"\x11CreateBillRequest\x12=\n" +
 	"\vcustomer_id\x18\x01 \x01(\tB\x1c\xbaH\x19r\x172\x15^[A-Za-z0-9_-]{1,64}$R\n" +
 	"customerId\x129\n" +
 	"\rcurrency_code\x18\x02 \x01(\tB\x14\xbaH\x11r\x0fR\x03GELR\x03USDR\x03OMRR\fcurrencyCode\x12F\n" +
 	"\rbilling_month\x18\x06 \x01(\tB!\xbaH\x1er\x1c2\x1a^[0-9]{4}-(0[1-9]|1[0-2])$R\fbillingMonth\x12W\n" +
-	"\x12close_grace_period\x18\x05 \x01(\v2\x19.google.protobuf.DurationB\x0e\xbaH\v\xaa\x01\b\"\x04\b\x80\xf5$2\x00R\x10closeGracePeriodJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05R\x0fperiod_start_atR\rperiod_end_at\"7\n" +
+	"\x12close_grace_period\x18\x05 \x01(\v2\x19.google.protobuf.DurationB\x0e\xbaH\v\xaa\x01\b\"\x04\b\x80\xf5$2\x00R\x10closeGracePeriod\"7\n" +
 	"\x12CreateBillResponse\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\"3\n" +
 	"\x0eGetBillRequest\x12!\n" +
