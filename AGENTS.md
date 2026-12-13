@@ -28,8 +28,10 @@ intend to push; it must pass.
 - `cmd/server`: the Encore service serving gRPC, Connect and REST. `cmd/worker`: the Temporal worker.
 - `internal/handler`: RPC handlers. `internal/workflow`: the bill workflow, activities and Temporal client.
 - `internal/repository`: Postgres access; migrations in `internal/repository/migrations`.
-- `internal/money`: exact money arithmetic and conversion. `internal/exchange`: exchange rates.
-  `internal/payment`: the fake payment provider.
+- `internal/money`: exact money arithmetic and conversion.
+- `internal/client/<vendor>`: thin vendor API clients. `internal/exchange`, `internal/payment`: the providers built on
+  them, chosen by the `provider` settings in `fees.config.toml`. A new vendor is a client, an adapter and a case in
+  the package's `New`.
 - `internal/config`, `internal/server`: configuration and transport wiring.
 
 ## Conventions
@@ -38,6 +40,7 @@ intend to push; it must pass.
 - Protobuf messages are the domain types everywhere: handlers, workflow, activities and repository. Don't add parallel
   Go structs for the same data.
 - Interfaces are private and declared by the package that consumes them, not by the one that implements them.
+  The exception is a provider factory's return type (`exchange.Provider`, `payment.Provider`).
 - Currency codes are strings, checked against the table in `internal/money`. Amounts are exact; never use floats
   for money.
 

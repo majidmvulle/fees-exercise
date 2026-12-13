@@ -192,12 +192,13 @@ Docker. Temporal is not needed: workflow tests use Temporal's test environment, 
 | Package | What the tests cover |
 | --- | --- |
 | `internal/money` | conversion to and from minor units per currency, precision and sign rules, overflow-checked sums; currency conversion with half-even rounding, including ties and OMR's three decimals |
-| `internal/exchange` | the rate provider against a fake endpoint: exact decimal rates, caching until the provider's next update, unsupported currencies, provider errors |
+| `internal/client/openerapi` | the ExchangeRate-API client against a fake endpoint: exact decimal rates (exponents written out), unsupported currencies, endpoint and server errors, an unreachable endpoint |
+| `internal/exchange` | the rate provider over a mocked client: caching until the endpoint's next update, vendor errors mapped to "unsupported pair" or "unavailable"; choosing the provider from config |
 | `internal/workflow` | the bill workflow: closing on the signal or the timer, fees before the month and after the close rejected, conversion of fees in another currency, repeated and reused idempotency keys (a retry needs no new rate), a failed save or conversion leaving no trace, declines and the retry window, continue-as-new; replaying recorded histories, so an unversioned change to the workflow fails; the client's use of Temporal |
 | `internal/repository` | the SQL against real Postgres: upserts replacing orphans, the total's guard, finalising, pagination and page tokens, the current bill; the schema's state rules refusing inconsistent bills, a final charge outcome never overwritten, and the append-only event log |
 | `internal/handler` | the API with mocked workflow and storage: billing months, idempotent and conflicting creates, missing-workflow fallbacks, every error mapping |
-| `internal/server` | the transports: every REST route and its status code (201 with `Location`, 202), the `Idempotency-Key` header, the Connect protocol, request validation, error codes to HTTP statuses |
-| `internal/payment` | the fake provider's rules |
+| `internal/server` | the transports: every REST route and its status code (201 with `Location`, 202), the `Idempotency-Key` header, the Connect protocol, request validation, error codes to HTTP statuses, REST error bodies without empty fields |
+| `internal/payment` | the fake provider's rules; choosing the provider from config |
 
 `make check` runs what CI runs: `go mod tidy`, build, buf lint and format, golangci-lint, govulncheck, the tests,
 and a check that generated code matches its sources. CI also runs `make proto-breaking` on pull requests, which
@@ -215,10 +216,18 @@ compares the contract with `main`. `make help` lists every target. Before changi
 | `charge_retry_window` | `2m` | how long a failing charge is retried before the bill is marked FAILED; short for demos |
 | `workflow_timeout` | `10s` | longest the API waits for a workflow before answering UNAVAILABLE |
 | `temporal.host_port`, `temporal.namespace`, `temporal.task_queue` | `localhost:7233`, `default`, `bills` | where the workflows run |
-| `exchange_rates.base_url` | `https://open.er-api.com/v6` | the exchange-rate endpoint |
-| `exchange_rates.request_timeout` | `3s` | longest one rate request may take |
+| `exchange_rates.provider` | `openerapi` | which exchange-rate provider to use |
+| `exchange_rates.openerapi.base_url` | `https://open.er-api.com/v6` | the `openerapi` provider's endpoint |
+| `exchange_rates.openerapi.request_timeout` | `3s` | longest one rate request may take |
+| `payments.provider` | `fake` | which payment provider charges closed bills |
 
 A bill keeps the grace period and limits it was created with, so changing them never alters a bill in progress.
+
+**Providers are swappable.** Exchange rates and payments sit behind a `provider` setting. Each vendor has a thin
+client under `internal/client/<vendor>` that only speaks its API, and an adapter in `internal/exchange` or
+`internal/payment` that turns it into what the workflow needs: caching, and what a failure means to a bill. Adding a
+vendor is a client, an adapter and one case in that package's `New`. An unknown provider name, or a missing setting,
+stops the worker at startup.
 
 ## How it works
 
@@ -294,10 +303,14 @@ open bill has no close or charge yet, a closed one has a close reason, a close t
 `bills_events` (`opened`, `closed`, `charge_succeeded`, `charge_failed`), with a snapshot of the bill at that moment;
 triggers refuse updates and deletes, so the log is append-only.
 
-**Errors.** Each one has a Connect code and a `google.rpc.ErrorInfo` with a stable reason (`BILL_CLOSED`,
+**Errors.** A request that breaks a rule in the contract (an unsupported currency, a malformed `billingMonth`, a
+missing idempotency key) is rejected before any handler runs, with `INVALID_ARGUMENT` (HTTP 400) and a
+`buf.validate.Violations` detail listing every broken rule: its field, rule ID and message. Every other error has a
+Connect code and a `google.rpc.ErrorInfo` with a stable reason (`BILL_CLOSED`,
 `BILL_EXISTS`, `PERIOD_NOT_STARTED`, `IDEMPOTENCY_KEY_REUSED`, `EXCHANGE_RATE_UNAVAILABLE`, …) that clients branch on. A workflow that doesn't
 answer in time, usually because no worker is running, is `UNAVAILABLE`: a fee is never acknowledged unless it is
-stored. The full table is in [docs/architecture.md, section 8](docs/architecture.md#errors-decided).
+stored. REST error bodies leave out empty fields; successful responses show every field, empty or not. The full table
+is in [docs/architecture.md, section 8](docs/architecture.md#errors-decided).
 
 **When the workflow is gone.** Temporal deletes a finished workflow after its retention period (a day on the dev
 server). The API then answers from Postgres: a fee for that bill is `BILL_CLOSED`, closing it again succeeds, and

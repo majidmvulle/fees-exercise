@@ -28,7 +28,7 @@ Requirements from the exercise brief:
 | Contract | Protobuf + buf + protovalidate | One contract for every transport; requests are validated at the edge. |
 | Transport | connect-go **v2** | One server answers gRPC, gRPC-Web and Connect. v2 because Vanguard, health, reflection and validation all moved to it. |
 | REST | Vanguard v0.6, driven by `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. Vanguard answers every success with 200; a small middleware gives a create that created something 201 with `Location`, and a close 202 (section 8). |
-| Exchange rates | ExchangeRate-API's free open endpoint | No key, daily rates, attribution required. Fetched in an activity, so each rate is recorded in workflow history (section 4). |
+| Exchange rates | ExchangeRate-API's free open endpoint, behind a config-selected provider | No key, daily rates, attribution required. Fetched in an activity, so each rate is recorded in workflow history (section 4). |
 | Workflows | Temporal Go SDK, `temporal server start-dev` | Temporalite is archived; the CLI dev server replaces it. |
 | Database | Encore-managed Postgres | Mirror of bill state, written before each acknowledgement. See section 7. |
 
@@ -101,6 +101,10 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - Rates come from ExchangeRate-API's free open endpoint (`open.er-api.com`): no key, one publication a day, and its
     terms require attribution, which the README and config give. The worker keeps each base currency's rates until
     the endpoint's next publication, as the endpoint asks.
+  - The vendor is swappable. `internal/client/openerapi` only speaks the endpoint's API; the `openerapi` provider in
+    `internal/exchange` adds the caching and maps vendor errors to `ErrUnsupportedPair` (not retried) or
+    `ErrUnavailable` (retried). `exchange.New` builds whichever provider `exchange_rates.provider` names. Payments
+    work the same way through `payment.New` and `payments.provider`.
   - Rates stay decimal text and are computed as `big.Rat`, never floats. The converted amount is rounded half-to-even
     to the bill currency's minor unit, once per line item, so the bill's total is the exact sum of its line items.
   - The line item stores `original_amount`, `exchange_rate` and `exchange_rate_at` beside the converted `amount`, so
@@ -382,7 +386,12 @@ success.
 
 Every error the service raises carries a `google.rpc.ErrorInfo` detail with domain `fees.majidmvulle` and a stable
 reason. Clients branch on the reason, never on the message. Errors from request validation (protovalidate) carry its
-own `buf.validate.Violations` detail instead.
+own `buf.validate.Violations` detail instead, listing every broken rule with its field, rule ID and message.
+
+REST error bodies leave out empty fields. Vanguard's JSON codec writes every field, which suits responses but filled
+each violation with `"keyType": null` and the like; a REST codec in `internal/server` writes `google.rpc.Status`
+bodies, which are always errors, without them. Turning empty fields off everywhere was rejected: successful responses
+would lose zero totals, zero counts and `UNSPECIFIED` enums, and their shape would change.
 
 | Reason | Code (HTTP) | When |
 | --- | --- | --- |
@@ -466,17 +475,18 @@ a service at the app root with the gateway manifest beside it; `encore.service.j
 encore.app.json                    # app manifest; proto import root third_party/proto
 encore.service.json                # the fees service: grpc spec, REST under /v1, worker "temporal"
 encore.gateway.json                # the "api" gateway
-fees.config.toml                   # Temporal, exchange-rate endpoint, default grace period, limits, timeouts
+fees.config.toml                   # Temporal, providers, default grace period, limits, timeouts
 buf.yaml, buf.gen.yaml             # buf module at proto/, generating into gen/go
 cmd/
   server/main.go                   # API process: encore.Run
   worker/main.go                   # Temporal worker, run by Encore as the service's worker "temporal"
 internal/
   config/                          # the service config, read from fees.config.toml
-  server/                          # one connect server: connecthttp + Vanguard, validation, health, reflection
+  server/                          # one connect server: connecthttp + Vanguard, validation, REST status and codec
   handler/                         # the API: writes through the workflow client, reads from the repository, errors
-  payment/                         # fake payment provider: declines and outages chosen by customer ID
-  exchange/                        # exchange rates from ExchangeRate-API's open endpoint, cached per publication
+  client/                          # vendor clients that speak one API each, and the shared HTTP client
+  exchange/                        # exchange-rate providers and the config-driven New; openerapi caches per publication
+  payment/                         # payment providers and New; the fake declines or fails by customer ID
   money/                           # exact arithmetic on google.type.Money, currency table, half-even conversion
   workflow/                        # bill workflow, activities, the client the API calls it through
   repository/                      # the fees database, its queries and migrations/
@@ -500,6 +510,8 @@ Code conventions:
 - Tests are `package x_test` and exercise the exported API only.
 - Interfaces are declared, unexported, in the package that consumes them (`billStore`, `paymentProvider`,
   `exchangeRates` in `internal/workflow`). Implementations elsewhere satisfy them implicitly and never import them.
+  The one exception is a provider factory's return type (`exchange.Provider`, `payment.Provider`): `New` must return
+  one type whichever provider it builds. Consumers still declare their own interfaces.
 - GoMock for collaborators, generated in source mode into the `_test` package, so mocks stay out of the build and tests
   still use only the exported API. No test-only production code: tests fake the external boundary instead.
 - Declaration order in each file: constants, variables, interfaces and types, constructors, public functions and
@@ -552,3 +564,5 @@ Then, from reviewing the result against the brief:
     month.
 11. `feat/bill-lifecycle-guards`: the state rules as check constraints, and the `bills_events` log.
 12. `feat/rest-semantics`: 201 with `Location`, 202 on close, the `Idempotency-Key` header.
+13. `refactor/provider-clients`: vendor clients behind config-selected exchange-rate and payment providers.
+14. `fix/rest-error-json`: REST error bodies without empty fields.
