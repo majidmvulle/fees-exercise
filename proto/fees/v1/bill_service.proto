@@ -37,8 +37,10 @@ service BillService {
     option (google.api.http) = {get: "/v1/customers/{customer_id}/bills:current"};
   }
 
-  // ListBills lists bills, newest period first, optionally for one customer and filtered by status
-  // and currency.
+  // ListBills lists bills, optionally for one customer and filtered by status and currency. Bills
+  // still owned by their workflow come first, most recently created first, then finished bills, newest
+  // period first. The first group is read from Temporal's visibility store, which can lag a change by
+  // about a second, so a bill finishing during a listing can show twice or not at all.
   rpc ListBills(ListBillsRequest) returns (ListBillsResponse) {
     option (google.api.http) = {
       get: "/v1/bills"

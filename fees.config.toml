@@ -5,7 +5,7 @@
 default_close_grace_period = "24h"
 
 # Most line items one bill accepts. Fixed into each bill when it is created.
-max_line_items = 5000
+max_line_items = 2500
 
 # How long a failing charge is retried before the bill is marked FAILED. Short, so demos see the outcome quickly.
 charge_retry_window = "2m"

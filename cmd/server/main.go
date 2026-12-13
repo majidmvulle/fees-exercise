@@ -19,11 +19,16 @@ import (
 func main() {
 	temporalSettings := config.Get().Temporal
 
-	// Lazy, so the API starts while Temporal is still coming up; calls made before it is reachable fail UNAVAILABLE.
-	temporal, err := client.NewLazyClient(client.Options{
+	options, err := workflow.Instrument(client.Options{
 		HostPort:  temporalSettings.HostPort,
 		Namespace: temporalSettings.Namespace,
 	})
+	if err != nil {
+		exit("instrumenting the Temporal client failed", err)
+	}
+
+	// Lazy, so the API starts while Temporal is still coming up; calls made before it is reachable fail UNAVAILABLE.
+	temporal, err := client.NewLazyClient(options)
 	if err != nil {
 		exit("creating the Temporal client failed", err)
 	}

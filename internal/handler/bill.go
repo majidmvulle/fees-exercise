@@ -1,5 +1,5 @@
-// Package handler serves the Fees API. Writes go to the bill workflows; reads come from the stored bills, which hold
-// every change a workflow has acknowledged.
+// Package handler serves the Fees API. Writes go to the bill workflows. Reads go to Postgres first, which holds every
+// bill whose workflow has finished, and then to the bill's workflow, which is the only copy of a bill until then.
 package handler
 
 import (
@@ -12,17 +12,26 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	storagev1 "github.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1"
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
 	"github.com/majidmvulle/fees-exercise/internal/money"
+	"github.com/majidmvulle/fees-exercise/internal/pagetoken"
 	"github.com/majidmvulle/fees-exercise/internal/repository"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
 )
 
 //go:generate go tool mockgen -source=bill.go -destination=mocks_bill_test.go -package=handler_test -mock_names=billWorkflows=MockBillWorkflows,billStore=MockBillStore
 
-// billingMonthLayout parses CreateBillRequest.billing_month. It has no zone, so the month is read in UTC.
-const billingMonthLayout = "2006-01"
+const (
+	// billingMonthLayout parses CreateBillRequest.billing_month. It has no zone, so the month is read in UTC.
+	billingMonthLayout = "2006-01"
+	// maxCloseGracePeriod is the longest grace period CreateBillRequest accepts, so the furthest a bill can accept fees
+	// past its month's end.
+	maxCloseGracePeriod = 7 * 24 * time.Hour
+	// defaultPageSize is the page size of a list request that sets none.
+	defaultPageSize = 50
+)
 
 // Settings are the service settings the handler applies. They are read on every request, so a config change takes
 // effect without a restart; a bill keeps the values it was created with.
@@ -33,17 +42,24 @@ type Settings struct {
 	WorkflowTimeout         time.Duration
 }
 
-// billWorkflows starts and talks to bill workflows.
+// billWorkflows starts, talks to and reads bill workflows. Reads of a workflow that has finished fail with
+// workflow.ErrNotRunning.
 type billWorkflows interface {
 	Initialise(ctx context.Context, input *workflowv1.BillWorkflowInput) (*workflowv1.InitialiseResult, error)
 	AddLineItem(ctx context.Context, request *feesv1.AddLineItemRequest) (*feesv1.AddLineItemResponse, error)
 	Close(ctx context.Context, billID string) error
+	Bill(ctx context.Context, billID string) (*feesv1.Bill, error)
+	ListLineItems(
+		ctx context.Context, request *feesv1.ListBillLineItemsRequest, pageSize int32,
+	) (*feesv1.ListBillLineItemsResponse, error)
+	ListRunningBills(
+		ctx context.Context, request *feesv1.ListBillsRequest, pageToken []byte, pageSize int32,
+	) ([]*feesv1.Bill, []byte, error)
 }
 
-// billStore reads stored bills.
+// billStore reads finished bills. A bill it doesn't hold is repository.ErrNotFound.
 type billStore interface {
 	GetBill(ctx context.Context, billID string) (*feesv1.Bill, error)
-	GetCurrentBill(ctx context.Context, customerID string, now time.Time) (*feesv1.Bill, error)
 	ListBills(ctx context.Context, request *feesv1.ListBillsRequest) (*feesv1.ListBillsResponse, error)
 	ListBillLineItems(
 		ctx context.Context, request *feesv1.ListBillLineItemsRequest,
@@ -58,8 +74,8 @@ type BillHandler struct {
 	now       func() time.Time
 }
 
-// NewBillHandler returns a BillHandler that writes through workflows, reads from store, applies the current settings
-// and tells the time with now.
+// NewBillHandler returns a BillHandler that writes through workflows, reads from store and workflows, applies the
+// current settings and tells the time with now.
 func NewBillHandler(
 	workflows billWorkflows, store billStore, settings func() Settings, now func() time.Time,
 ) *BillHandler {
@@ -81,25 +97,25 @@ func (h *BillHandler) CreateBill(
 	settings := h.settings()
 	wanted := h.newBill(request, periodStart, settings)
 
+	ctx, cancel := context.WithTimeout(ctx, settings.WorkflowTimeout)
+	defer cancel()
+
 	stored, err := h.store.GetBill(ctx, wanted.GetId())
 	if err == nil {
 		return existingBill(request, stored, wanted)
 	}
 
 	if !errors.Is(err, repository.ErrNotFound) {
-		return nil, fromStore(ctx, wanted.GetId(), err)
+		return nil, fromRead(ctx, wanted.GetId(), err)
 	}
 
 	// A bill whose close time has passed would close the moment it opened, without ever accepting a fee. Checked only
-	// for a new bill, so repeating the request for a month already billed still returns its bill.
+	// for a new bill, so repeating the request for a month already billed still returns its bill, which may still be
+	// held by its workflow while it is charged.
 	closeAt := wanted.GetPeriodEndAt().AsTime().Add(wanted.GetCloseGracePeriod().AsDuration())
 	if !closeAt.After(h.now()) {
-		return nil, newError(connect.CodeInvalidArgument, ReasonInvalidPeriod,
-			"the billing month and its grace period are over", nil)
+		return h.closedMonth(ctx, request, wanted)
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, settings.WorkflowTimeout)
-	defer cancel()
 
 	result, err := h.workflows.Initialise(ctx, &workflowv1.BillWorkflowInput{
 		Bill: wanted,
@@ -115,55 +131,115 @@ func (h *BillHandler) CreateBill(
 		return h.storedBill(ctx, request, wanted)
 	case err != nil:
 		return nil, fromWorkflow(ctx, err)
-	case result.GetCreated():
-		setLocation(ctx, result.GetBill().GetId())
-
-		return &feesv1.CreateBillResponse{Bill: result.GetBill()}, nil
-	default:
-		return existingBill(request, result.GetBill(), wanted)
 	}
+
+	// Checked even when this call created the workflow: a concurrent create for the same month may have started it
+	// with another currency, and its Initialise may have reached the workflow after this one.
+	response, err := existingBill(request, result.GetBill(), wanted)
+	if err == nil && result.GetCreated() {
+		setLocation(ctx, result.GetBill().GetId())
+	}
+
+	return response, err
 }
 
-// GetBill returns a stored bill.
+// GetBill returns a bill, finished or not.
 func (h *BillHandler) GetBill(ctx context.Context, request *feesv1.GetBillRequest) (*feesv1.GetBillResponse, error) {
-	bill, err := h.store.GetBill(ctx, request.GetBillId())
+	ctx, cancel := context.WithTimeout(ctx, h.settings().WorkflowTimeout)
+	defer cancel()
+
+	bill, err := h.bill(ctx, request.GetBillId())
 	if err != nil {
-		return nil, fromStore(ctx, request.GetBillId(), err)
+		return nil, fromRead(ctx, request.GetBillId(), err)
 	}
 
 	return &feesv1.GetBillResponse{Bill: bill}, nil
 }
 
-// GetCurrentBill returns the customer's open bill whose period contains the current time.
+// GetCurrentBill returns the customer's open bill that accepts fees now. Open bills are held only by their workflows,
+// and a bill's ID follows from its customer and month, so it asks the workflows of the months that can still accept
+// fees, latest first: this month's, then earlier ones while their grace period can still be running.
 func (h *BillHandler) GetCurrentBill(
 	ctx context.Context, request *feesv1.GetCurrentBillRequest,
 ) (*feesv1.GetCurrentBillResponse, error) {
-	bill, err := h.store.GetCurrentBill(ctx, request.GetCustomerId(), h.now())
-	if errors.Is(err, repository.ErrNotFound) {
-		return nil, newError(connect.CodeNotFound, ReasonBillNotFound, "the customer has no open bill now",
-			map[string]string{"customer_id": request.GetCustomerId()})
+	ctx, cancel := context.WithTimeout(ctx, h.settings().WorkflowTimeout)
+	defer cancel()
+
+	now := h.now().UTC()
+	maxGrace := max(maxCloseGracePeriod, h.settings().DefaultCloseGracePeriod)
+	thisMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+
+	// A month's bill can accept fees until its end plus the longest grace period.
+	for month := thisMonth; month.AddDate(0, 1, 0).Add(maxGrace).After(now); month = month.AddDate(0, -1, 0) {
+		bill, err := h.workflows.Bill(ctx, workflow.BillID(request.GetCustomerId(), month))
+		if errors.Is(err, workflow.ErrNotRunning) {
+			continue
+		}
+
+		if err != nil {
+			return nil, fromRead(ctx, "", err)
+		}
+
+		if acceptsFees(bill, now) {
+			return &feesv1.GetCurrentBillResponse{Bill: bill}, nil
+		}
 	}
 
-	if err != nil {
-		return nil, fromStore(ctx, "", err)
-	}
-
-	return &feesv1.GetCurrentBillResponse{Bill: bill}, nil
+	return nil, newError(connect.CodeNotFound, ReasonBillNotFound, "the customer has no open bill now",
+		map[string]string{"customer_id": request.GetCustomerId()})
 }
 
-// ListBills returns one page of stored bills.
+// ListBills returns one page of bills: first those whose workflows are running, read from Temporal's visibility, then
+// the finished ones, read from Postgres. A page token says which part a listing has reached.
 func (h *BillHandler) ListBills(
 	ctx context.Context, request *feesv1.ListBillsRequest,
 ) (*feesv1.ListBillsResponse, error) {
-	response, err := h.store.ListBills(ctx, request)
+	token, err := pagetoken.Decode(request.GetPageToken(), pagetoken.ForBills(request))
 	if err != nil {
-		return nil, fromStore(ctx, "", err)
+		return nil, fromRead(ctx, "", err)
+	}
+
+	if token != nil && len(token.GetRunningPageToken()) == 0 {
+		return h.listStoredBills(ctx, request, request.GetPageToken(), request.GetPageSize())
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, h.settings().WorkflowTimeout)
+	defer cancel()
+
+	pageSize := pageSizeOrDefault(request.GetPageSize())
+
+	running, next, err := h.workflows.ListRunningBills(ctx, request, token.GetRunningPageToken(), pageSize)
+	if err != nil {
+		return nil, fromRead(ctx, "", err)
+	}
+
+	response := &feesv1.ListBillsResponse{Bills: running}
+
+	switch {
+	case len(next) > 0:
+		response.NextPageToken = pagetoken.Encode(&storagev1.PageToken{
+			FilterDigest: pagetoken.ForBills(request), RunningPageToken: next,
+		})
+	case request.GetStatus() == feesv1.BillStatus_BILL_STATUS_OPEN:
+		// Only running workflows hold open bills.
+	case int32(len(running)) < pageSize:
+		stored, err := h.listStoredBills(ctx, request, "", pageSize-int32(len(running)))
+		if err != nil {
+			return nil, err
+		}
+
+		response.Bills = append(response.Bills, stored.GetBills()...)
+		response.NextPageToken = stored.GetNextPageToken()
+	default:
+		response.NextPageToken = pagetoken.Encode(&storagev1.PageToken{
+			FilterDigest: pagetoken.ForBills(request), Stored: true,
+		})
 	}
 
 	return response, nil
 }
 
-// AddLineItem adds a line item through the bill's workflow, which stores it before answering.
+// AddLineItem adds a line item through the bill's workflow, which holds it durably in its history before answering.
 func (h *BillHandler) AddLineItem(
 	ctx context.Context, request *feesv1.AddLineItemRequest,
 ) (*feesv1.AddLineItemResponse, error) {
@@ -182,13 +258,25 @@ func (h *BillHandler) AddLineItem(
 	return response, nil
 }
 
-// ListBillLineItems returns one page of a bill's stored line items.
+// ListBillLineItems returns one page of a bill's line items, from Postgres once the bill is finished and from its
+// workflow before. Both issue the same page tokens, so a listing carries on when the bill moves between them.
 func (h *BillHandler) ListBillLineItems(
 	ctx context.Context, request *feesv1.ListBillLineItemsRequest,
 ) (*feesv1.ListBillLineItemsResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.settings().WorkflowTimeout)
+	defer cancel()
+
 	response, err := h.store.ListBillLineItems(ctx, request)
+	if errors.Is(err, repository.ErrNotFound) {
+		response, err = h.workflows.ListLineItems(ctx, request, pageSizeOrDefault(request.GetPageSize()))
+		if errors.Is(err, workflow.ErrNotRunning) {
+			// The workflow may have finished, storing the bill, since Postgres was read.
+			response, err = h.store.ListBillLineItems(ctx, request)
+		}
+	}
+
 	if err != nil {
-		return nil, fromStore(ctx, request.GetBillId(), err)
+		return nil, fromRead(ctx, request.GetBillId(), err)
 	}
 
 	return response, nil
@@ -257,22 +345,69 @@ func (h *BillHandler) storedBill(
 ) (*feesv1.CreateBillResponse, error) {
 	stored, err := h.store.GetBill(ctx, wanted.GetId())
 	if err != nil {
-		return nil, fromStore(ctx, wanted.GetId(), err)
+		return nil, fromRead(ctx, wanted.GetId(), err)
 	}
 
 	return existingBill(request, stored, wanted)
 }
 
-// notRunning explains, from the stored bill, why its workflow isn't running: the bill doesn't exist (NOT_FOUND), or
-// it is closed, which is ifClosed (nil means that is fine).
-func (h *BillHandler) notRunning(ctx context.Context, billID string, ifClosed *connect.Error) error {
-	bill, err := h.store.GetBill(ctx, billID)
-	if err != nil {
-		return fromStore(ctx, billID, err)
+// closedMonth answers CreateBill for a month whose close time has passed: with its bill if it has one, or
+// INVALID_ARGUMENT.
+func (h *BillHandler) closedMonth(
+	ctx context.Context, request *feesv1.CreateBillRequest, wanted *feesv1.Bill,
+) (*feesv1.CreateBillResponse, error) {
+	existing, err := h.bill(ctx, wanted.GetId())
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, newError(connect.CodeInvalidArgument, ReasonInvalidPeriod,
+			"the billing month and its grace period are over", nil)
 	}
 
-	if bill.GetStatus() != feesv1.BillStatus_BILL_STATUS_CLOSED {
-		return internal(ctx, "open bill has no running workflow", errors.New(billID))
+	if err != nil {
+		return nil, fromRead(ctx, wanted.GetId(), err)
+	}
+
+	return existingBill(request, existing, wanted)
+}
+
+// bill returns a bill from where it is now: Postgres once its workflow has finished, the workflow before. A bill in
+// neither is repository.ErrNotFound.
+func (h *BillHandler) bill(ctx context.Context, billID string) (*feesv1.Bill, error) {
+	stored, err := h.store.GetBill(ctx, billID)
+	if !errors.Is(err, repository.ErrNotFound) {
+		return stored, err
+	}
+
+	running, err := h.workflows.Bill(ctx, billID)
+	if errors.Is(err, workflow.ErrNotRunning) {
+		// The workflow may have finished, storing the bill, since Postgres was read.
+		return h.store.GetBill(ctx, billID)
+	}
+
+	return running, err
+}
+
+// listStoredBills returns one page of finished bills matching the request's filters, continuing from pageToken: one
+// the store issued, one marking the start of the stored part, or none.
+func (h *BillHandler) listStoredBills(
+	ctx context.Context, request *feesv1.ListBillsRequest, pageToken string, pageSize int32,
+) (*feesv1.ListBillsResponse, error) {
+	stored := proto.CloneOf(request)
+	stored.PageToken = pageToken
+	stored.PageSize = pageSize
+
+	response, err := h.store.ListBills(ctx, stored)
+	if err != nil {
+		return nil, fromRead(ctx, "", err)
+	}
+
+	return response, nil
+}
+
+// notRunning explains, from Postgres, why a bill's workflow isn't running: the bill doesn't exist (NOT_FOUND), or it
+// is finished and stored, which is ifClosed (nil means that is fine).
+func (h *BillHandler) notRunning(ctx context.Context, billID string, ifClosed *connect.Error) error {
+	if _, err := h.store.GetBill(ctx, billID); err != nil {
+		return fromRead(ctx, billID, err)
 	}
 
 	if ifClosed != nil {
@@ -303,4 +438,22 @@ func existingBill(
 	}
 
 	return &feesv1.CreateBillResponse{Bill: existing}, nil
+}
+
+// acceptsFees reports whether a bill takes fees at now: it is open, its period has started, and its grace period after
+// the period's end has not run out.
+func acceptsFees(bill *feesv1.Bill, now time.Time) bool {
+	closeAt := bill.GetPeriodEndAt().AsTime().Add(bill.GetCloseGracePeriod().AsDuration())
+
+	return bill.GetStatus() == feesv1.BillStatus_BILL_STATUS_OPEN &&
+		!now.Before(bill.GetPeriodStartAt().AsTime()) && now.Before(closeAt)
+}
+
+// pageSizeOrDefault returns the requested page size, or the default when none was given.
+func pageSizeOrDefault(requested int32) int32 {
+	if requested <= 0 {
+		return defaultPageSize
+	}
+
+	return requested
 }

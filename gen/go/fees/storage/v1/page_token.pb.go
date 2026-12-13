@@ -37,7 +37,12 @@ type PageToken struct {
 	// item's created_at.
 	AfterTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=after_time,json=afterTime,proto3" json:"after_time,omitempty"`
 	// after_id is the ID of the last row on the previous page, the second sort key.
-	AfterId       string `protobuf:"bytes,4,opt,name=after_id,json=afterId,proto3" json:"after_id,omitempty"`
+	AfterId string `protobuf:"bytes,4,opt,name=after_id,json=afterId,proto3" json:"after_id,omitempty"`
+	// running_page_token continues a bill listing through the bills whose workflows are still running, as Temporal's
+	// visibility issued it. Bill listings return those bills first, then the stored ones.
+	RunningPageToken []byte `protobuf:"bytes,5,opt,name=running_page_token,json=runningPageToken,proto3" json:"running_page_token,omitempty"`
+	// stored is true when a bill listing has finished the running bills and the next page starts the stored ones.
+	Stored        bool `protobuf:"varint,6,opt,name=stored,proto3" json:"stored,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -100,17 +105,33 @@ func (x *PageToken) GetAfterId() string {
 	return ""
 }
 
+func (x *PageToken) GetRunningPageToken() []byte {
+	if x != nil {
+		return x.RunningPageToken
+	}
+	return nil
+}
+
+func (x *PageToken) GetStored() bool {
+	if x != nil {
+		return x.Stored
+	}
+	return false
+}
+
 var File_fees_storage_v1_page_token_proto protoreflect.FileDescriptor
 
 const file_fees_storage_v1_page_token_proto_rawDesc = "" +
 	"\n" +
-	" fees/storage/v1/page_token.proto\x12\x0ffees.storage.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa0\x01\n" +
+	" fees/storage/v1/page_token.proto\x12\x0ffees.storage.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe6\x01\n" +
 	"\tPageToken\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12#\n" +
 	"\rfilter_digest\x18\x02 \x01(\fR\ffilterDigest\x129\n" +
 	"\n" +
 	"after_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tafterTime\x12\x19\n" +
-	"\bafter_id\x18\x04 \x01(\tR\aafterIdB\xca\x01\n" +
+	"\bafter_id\x18\x04 \x01(\tR\aafterId\x12,\n" +
+	"\x12running_page_token\x18\x05 \x01(\fR\x10runningPageToken\x12\x16\n" +
+	"\x06stored\x18\x06 \x01(\bR\x06storedB\xca\x01\n" +
 	"\x13com.fees.storage.v1B\x0ePageTokenProtoP\x01ZEgithub.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1;storagev1\xa2\x02\x03FSX\xaa\x02\x0fFees.Storage.V1\xca\x02\x0fFees\\Storage\\V1\xe2\x02\x1bFees\\Storage\\V1\\GPBMetadata\xea\x02\x11Fees::Storage::V1b\x06proto3"
 
 var (

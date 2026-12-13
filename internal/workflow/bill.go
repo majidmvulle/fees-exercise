@@ -1,14 +1,17 @@
-// Package workflow holds the bill workflow: one Temporal workflow per bill, which accepts line items while the bill
-// is open, closes it on request or when its period and grace period have passed, and charges the total. Its inputs,
-// results and state are the fees.v1 and fees.workflow.v1 protobuf messages.
+// Package workflow holds the bill workflow: one Temporal workflow per bill, which holds the bill while it is open,
+// accepts line items, closes it on request or when its period and grace period have passed, charges the total and
+// stores the finished bill. Its inputs, results and state are the fees.v1 and fees.workflow.v1 protobuf messages.
 package workflow
 
 import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.temporal.io/sdk/temporal"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
 )
 
@@ -19,12 +22,13 @@ const (
 	UpdateAddLineItem = "AddLineItem"
 	SignalClose       = "Close"
 	QueryBill         = "Bill"
+	QueryLineItems    = "LineItems"
+	// MemoBill is the memo field holding a copy of the bill, for listings read from Temporal's visibility.
+	MemoBill = "bill"
 )
 
 // Error types the workflow's Updates fail with, for the API to map to status codes.
 const (
-	// ErrorTypeBillNotReady: the bill's creation has not finished; retry shortly.
-	ErrorTypeBillNotReady = "BillNotReady"
 	// ErrorTypeBillClosed: the bill no longer accepts line items.
 	ErrorTypeBillClosed = "BillClosed"
 	// ErrorTypePeriodNotStarted: the bill's billing period has not started, so it does not accept line items yet.
@@ -39,19 +43,27 @@ const (
 	// ErrorTypeExchangeRateUnavailable: no exchange rate could be fetched for the fee's currency; retry with the same
 	// key.
 	ErrorTypeExchangeRateUnavailable = "ExchangeRateUnavailable"
-	// ErrorTypeStorageUnavailable: the change could not be stored, so it was not made; retry with the same key.
-	ErrorTypeStorageUnavailable = "StorageUnavailable"
 	// ErrorTypePaymentDeclined: the payment provider refused the charge.
 	ErrorTypePaymentDeclined = "PaymentDeclined"
 )
 
 // Limit defaults, used when a workflow input leaves a limit unset.
 const (
-	DefaultMaxLineItems      = 5000
+	// DefaultMaxLineItems keeps a full bill's history well inside Temporal's limit of 51,200 events without
+	// continue-as-new: an add takes about 7 events, or 13 when its fee is converted.
+	DefaultMaxLineItems      = 2500
 	DefaultChargeRetryWindow = 2 * time.Minute
-	// DefaultMaxLineItemsBytes leaves room under Temporal's 2 MB payload limit for the bill and the rest of the
-	// continue-as-new input.
+	// DefaultMaxLineItemsBytes leaves room under Temporal's 2 MB payload limit for the bill in the StoreBill input.
 	DefaultMaxLineItemsBytes = 1_500_000
+)
+
+// Search attributes the bill workflow sets, so ListBills can find bills whose workflows are running. They must be
+// registered with the Temporal namespace; `make temporal` registers them on the dev server.
+var (
+	SearchAttributeCustomerID   = temporal.NewSearchAttributeKeyKeyword("CustomerId")
+	SearchAttributeCurrencyCode = temporal.NewSearchAttributeKeyKeyword("CurrencyCode")
+	// SearchAttributeBillStatus holds the bill status's key option, such as "open".
+	SearchAttributeBillStatus = temporal.NewSearchAttributeKeyKeyword("BillStatus")
 )
 
 // billIDNamespace scopes the UUIDv5 bill IDs to this service, so the same customer and period hash to an ID that no
@@ -94,4 +106,12 @@ func limitsWithDefaults(limits *workflowv1.Limits) *workflowv1.Limits {
 	}
 
 	return withDefaults
+}
+
+// statusKey returns the key option of the bill's status, as the BillStatus search attribute holds it.
+func statusKey(bill *feesv1.Bill) string {
+	status := bill.GetStatus()
+	key, _ := proto.GetExtension(status.Descriptor().Values().ByNumber(status.Number()).Options(), feesv1.E_Key).(string)
+
+	return key
 }

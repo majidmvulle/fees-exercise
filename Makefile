@@ -11,6 +11,9 @@ BUF := go run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 BREAKING_AGAINST ?= .git#branch=main
 
 TEMPORAL_DB := .temporal/dev.db
+# Search attributes the bill workflow sets, so ListBills can find bills whose workflows are running.
+TEMPORAL_SEARCH_ATTRIBUTES := --search-attribute CustomerId=Keyword --search-attribute CurrencyCode=Keyword \
+	--search-attribute BillStatus=Keyword
 
 .DEFAULT_GOAL := help
 
@@ -30,7 +33,7 @@ run:
 .PHONY: temporal
 temporal:
 	@mkdir -p $(dir $(TEMPORAL_DB))
-	temporal server start-dev --db-filename $(TEMPORAL_DB)
+	temporal server start-dev --db-filename $(TEMPORAL_DB) $(TEMPORAL_SEARCH_ATTRIBUTES)
 
 ## build: compile every package.
 .PHONY: build

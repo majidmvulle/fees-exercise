@@ -21,6 +21,7 @@ import (
 	storagev1 "github.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1"
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	"github.com/majidmvulle/fees-exercise/internal/money"
+	"github.com/majidmvulle/fees-exercise/internal/pagetoken"
 	"github.com/majidmvulle/fees-exercise/internal/repository"
 )
 
@@ -29,6 +30,9 @@ const (
 	customer = "cust_1"
 	// closedKey is how bills and bills_events store a closed bill's status and its closed event.
 	closedKey = "closed"
+	// openKey and requestedKey are an open bill's status and a requested close's reason, as stored.
+	openKey      = "open"
+	requestedKey = "requested"
 )
 
 var december = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -70,16 +74,24 @@ func TestEnumKeys_EveryValueHasAUniqueKey(t *testing.T) {
 	}
 }
 
-func TestStore_InsertBillThenGetBill(t *testing.T) {
+func TestStore_StoreBillThenReadIt(t *testing.T) {
 	t.Parallel()
 
 	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
+	bill := finishedBill(t, customer, december, usd, 635, 2)
 
-	mustInsert(ctx, t, store, bill)
-	mustInsert(ctx, t, store, bill) // A retried insert changes nothing.
+	converted := lineItem(t, bill, "fee-1", 385)
+	converted.OriginalAmount = &moneypb.Money{CurrencyCode: "OMR", Units: 1, Nanos: 481_000_000}
+	converted.ExchangeRate = "2.6007999"
+	converted.ExchangeRateAt = timestamppb.New(december.Add(-time.Hour))
+
+	inBillCurrency := lineItem(t, bill, "fee-2", 250)
+
+	mustStore(ctx, t, store, bill, converted, inBillCurrency)
+	mustStore(ctx, t, store, bill, converted, inBillCurrency) // A retried store changes nothing.
 
 	assertStoredBill(ctx, t, store, bill)
+	assertStoredLineItems(ctx, t, store, bill.GetId(), converted, inBillCurrency)
 }
 
 func TestStore_GetBillReportsAMissingBill(t *testing.T) {
@@ -92,198 +104,57 @@ func TestStore_GetBillReportsAMissingBill(t *testing.T) {
 	}
 }
 
-func TestStore_RecordLineItemSetsTheTotal(t *testing.T) {
+func TestStore_StoreBillRefusesAnUnfinishedBill(t *testing.T) {
 	t.Parallel()
 
 	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
 
-	first := lineItem(t, bill, "fee-1", 1500)
-	second := lineItem(t, bill, "fee-2", 250)
+	charging := finishedBill(t, customer, december, usd, 0, 0)
+	charging.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_PENDING
+	charging.ChargeCompletedAt = nil
 
-	mustRecord(ctx, t, store, first, 1500, 1)
-	mustRecord(ctx, t, store, first, 1500, 1) // A retry stores nothing new.
-	mustRecord(ctx, t, store, second, 1750, 2)
-	mustRecord(ctx, t, store, first, 1500, 1) // A late retry of an older write keeps the newer total.
+	for name, bill := range map[string]*feesv1.Bill{
+		openKey:    openBill(t, customer, december, usd),
+		"charging": charging,
+	} {
+		if err := store.StoreBill(ctx, bill, nil); err == nil {
+			t.Errorf("StoreBill of a bill that is %s succeeded, want it refused", name)
+		}
 
-	bill.Total, bill.LineItemCount = usdAmount(t, 1750), 2
-	assertStoredBill(ctx, t, store, bill)
-	assertStoredLineItems(ctx, t, store, bill.GetId(), first, second)
-}
-
-func TestStore_RecordLineItemKeepsTheConversion(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
-
-	converted := lineItem(t, bill, "fee-1", 385)
-	converted.OriginalAmount = &moneypb.Money{CurrencyCode: "OMR", Units: 1, Nanos: 481_000_000}
-	converted.ExchangeRate = "2.6007999"
-	converted.ExchangeRateAt = timestamppb.New(december.Add(-time.Hour))
-
-	// Accepted by a worker from before conversion existed: no original amount or rate, as it was in the bill's
-	// currency.
-	legacy := lineItem(t, bill, "fee-2", 250)
-	legacy.OriginalAmount, legacy.ExchangeRate = nil, ""
-
-	mustRecord(ctx, t, store, converted, 385, 1)
-	mustRecord(ctx, t, store, legacy, 635, 2)
-
-	legacy.OriginalAmount, legacy.ExchangeRate = usdAmount(t, 250), "1"
-	assertStoredLineItems(ctx, t, store, bill.GetId(), converted, legacy)
-}
-
-func TestStore_RecordLineItemReplacesARowStoredUnderTheSameKey(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
-
-	// The first write committed, but the workflow saw it fail; the client's retry gets a new ID.
-	orphan := lineItem(t, bill, "fee-1", 1500)
-	mustRecord(ctx, t, store, orphan, 1500, 1)
-
-	retried := lineItem(t, bill, "fee-1", 1500)
-	mustRecord(ctx, t, store, retried, 1500, 1)
-
-	assertStoredLineItems(ctx, t, store, bill.GetId(), retried)
-}
-
-func TestStore_FinaliseBillClosesItAndDropsOrphans(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
-
-	kept := lineItem(t, bill, "fee-1", 1500)
-	orphan := lineItem(t, bill, "fee-2", 250)
-	mustRecord(ctx, t, store, kept, 1500, 1)
-	mustRecord(ctx, t, store, orphan, 1750, 2)
-
-	closed := closeBill(t, bill, 1500, 1)
-	mustFinalise(ctx, t, store, closed, kept.GetId())
-	mustFinalise(ctx, t, store, closed, kept.GetId()) // Retried until it succeeds, so it must be repeatable.
-
-	assertStoredBill(ctx, t, store, closed)
-	assertStoredLineItems(ctx, t, store, bill.GetId(), kept)
-}
-
-func TestStore_RecordLineItemLeavesAClosedBillAlone(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
-
-	kept := lineItem(t, bill, "fee-1", 1500)
-	mustRecord(ctx, t, store, kept, 1500, 1)
-
-	closed := closeBill(t, bill, 1500, 1)
-	mustFinalise(ctx, t, store, closed, kept.GetId())
-
-	// An attempt Temporal had already given up on commits after the close.
-	late := lineItem(t, bill, "fee-2", 250)
-	if err := store.RecordLineItem(ctx, late, usdAmount(t, 1750), 2); !errors.Is(err, repository.ErrBillClosed) {
-		t.Errorf("RecordLineItem on a closed bill: error = %v, want ErrBillClosed", err)
-	}
-
-	assertStoredBill(ctx, t, store, closed)
-	assertStoredLineItems(ctx, t, store, bill.GetId(), kept)
-}
-
-func TestStore_FinaliseBillWithNoLineItemsDropsEveryOrphan(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
-	mustRecord(ctx, t, store, lineItem(t, bill, "fee-1", 1500), 1500, 1)
-
-	mustFinalise(ctx, t, store, closeBill(t, bill, 0, 0))
-
-	assertStoredLineItems(ctx, t, store, bill.GetId())
-}
-
-func TestStore_RecordBillChargeSurvivesALateFinaliseRetry(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
-
-	closed := closeBill(t, bill, 0, 0)
-	mustFinalise(ctx, t, store, closed)
-
-	charged := proto.CloneOf(closed)
-	charged.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
-	charged.ChargeCompletedAt = timestamppb.New(december.AddDate(0, 1, 2))
-
-	if err := store.RecordBillCharge(ctx, charged); err != nil {
-		t.Fatalf("RecordBillCharge: %v", err)
-	}
-
-	mustFinalise(ctx, t, store, closed)
-	assertStoredBill(ctx, t, store, charged)
-}
-
-func TestStore_RecordBillChargeKeepsAFinalOutcome(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
-
-	closed := closeBill(t, bill, 0, 0)
-	mustFinalise(ctx, t, store, closed)
-
-	succeeded := proto.CloneOf(closed)
-	succeeded.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
-	succeeded.ChargeCompletedAt = timestamppb.New(december.AddDate(0, 1, 2))
-
-	failed := proto.CloneOf(closed)
-	failed.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_FAILED
-	failed.ChargeCompletedAt = timestamppb.New(december.AddDate(0, 1, 3))
-
-	for _, outcome := range []*feesv1.Bill{succeeded, succeeded, failed} {
-		if err := store.RecordBillCharge(ctx, outcome); err != nil {
-			t.Fatalf("RecordBillCharge(%s): %v", outcome.GetChargeStatus(), err)
+		if _, err := store.GetBill(ctx, bill.GetId()); !errors.Is(err, repository.ErrNotFound) {
+			t.Errorf("GetBill of the %s bill: error = %v, want %v", name, err, repository.ErrNotFound)
 		}
 	}
-
-	assertStoredBill(ctx, t, store, succeeded)
 }
 
-func TestStore_RecordBillChargeOfAnOpenBillFails(t *testing.T) {
+func TestStore_StoreBillWritesAllOrNothing(t *testing.T) {
 	t.Parallel()
 
 	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
+	bill := finishedBill(t, customer, december, usd, 100, 1)
 
-	charged := proto.CloneOf(bill)
-	charged.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
-	charged.ChargeCompletedAt = timestamppb.New(december.AddDate(0, 1, 2))
+	// The schema refuses a line item with no amount, so the whole bill is refused with it.
+	broken := lineItem(t, bill, "fee-2", 100)
+	broken.Amount = usdAmount(t, 0)
 
-	if err := store.RecordBillCharge(ctx, charged); err == nil {
-		t.Error("RecordBillCharge of an open bill succeeded, want the schema to refuse it")
+	if err := store.StoreBill(ctx, bill, []*feesv1.LineItem{lineItem(t, bill, "fee-1", 100), broken}); err == nil {
+		t.Fatal("StoreBill with an invalid line item succeeded")
 	}
 
-	assertStoredBill(ctx, t, store, bill)
+	if _, err := store.GetBill(ctx, bill.GetId()); !errors.Is(err, repository.ErrNotFound) {
+		t.Errorf("GetBill after a failed store: error = %v, want %v", err, repository.ErrNotFound)
+	}
 }
 
 func TestSchema_RefusesInconsistentBillStates(t *testing.T) {
 	t.Parallel()
 
-	// Each update is applied to a stored bill that is open, or closed with its charge pending.
+	// Each update is applied to a bill row that is open, or to a finished bill. The workflow stores only finished
+	// bills, but the constraints refuse an inconsistent row whoever writes it.
 	tests := []struct {
-		name   string
-		closed bool
-		update string
+		name     string
+		finished bool
+		update   string
 	}{
 		{name: "unknown status", update: `status = 'archived'`},
 		{name: "open with a close time", update: `closed_at = now()`},
@@ -292,11 +163,11 @@ func TestSchema_RefusesInconsistentBillStates(t *testing.T) {
 		{name: "closed without a reason", update: `status = 'closed', closed_at = now(), charge_status = 'pending'`},
 		{name: "closed without a time", update: `status = 'closed', close_reason = 'requested', charge_status = 'pending'`},
 		{name: "closed without a charge", update: `status = 'closed', close_reason = 'requested', closed_at = now()`},
-		{name: "unknown close reason", closed: true, update: `close_reason = 'bored'`},
-		{name: "unknown charge status", closed: true, update: `charge_status = 'refunded'`},
-		{name: "outcome without a completion time", closed: true, update: `charge_status = 'succeeded'`},
-		{name: "completion time while pending", closed: true, update: `charge_completed_at = now()`},
-		{name: "reopened", closed: true, update: `status = 'open'`},
+		{name: "unknown close reason", finished: true, update: `close_reason = 'bored'`},
+		{name: "unknown charge status", finished: true, update: `charge_status = 'refunded'`},
+		{name: "outcome without a completion time", finished: true, update: `charge_completed_at = null`},
+		{name: "completion time while pending", finished: true, update: `charge_status = 'pending'`},
+		{name: "reopened", finished: true, update: `status = 'open'`},
 	}
 
 	for _, tt := range tests {
@@ -304,11 +175,12 @@ func TestSchema_RefusesInconsistentBillStates(t *testing.T) {
 			t.Parallel()
 
 			ctx, store := begin(t)
-			bill := openBill(t, customer, december, usd)
-			mustInsert(ctx, t, store, bill)
 
-			if tt.closed {
-				mustFinalise(ctx, t, store, closeBill(t, bill, 0, 0))
+			bill := finishedBill(t, customer, december, usd, 0, 0)
+			if tt.finished {
+				mustStore(ctx, t, store, bill)
+			} else {
+				insertOpenRow(ctx, t, bill.GetId())
 			}
 
 			_, err := repository.DatabaseForTest().Exec(ctx, `update bills set `+tt.update+` where id = $1`, bill.GetId())
@@ -319,49 +191,45 @@ func TestSchema_RefusesInconsistentBillStates(t *testing.T) {
 	}
 }
 
-func TestStore_RecordsEachLifecycleEventOnce(t *testing.T) {
+func TestStore_StoreBillRecordsTheLifecycleEvents(t *testing.T) {
 	t.Parallel()
 
 	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	closed := closeBill(t, bill, 1500, 1)
 
-	charged := proto.CloneOf(closed)
-	charged.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
-	charged.ChargeCompletedAt = timestamppb.New(closed.GetClosedAt().AsTime().Add(time.Minute))
+	charged := finishedBill(t, customer, december, usd, 1500, 1)
+	declined := finishedBill(t, customer, december, usd, 250, 1)
+	declined.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_FAILED
 
-	failedLater := proto.CloneOf(charged)
-	failedLater.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_FAILED
+	for _, bill := range []*feesv1.Bill{charged, charged, declined} {
+		mustStore(ctx, t, store, bill, lineItem(t, bill, "fee-1", 1))
+	}
 
-	// Every write is retried, as Temporal may; a late FinaliseBill and a contradicting charge change nothing.
-	mustInsert(ctx, t, store, bill)
-	mustInsert(ctx, t, store, bill)
-	mustRecord(ctx, t, store, lineItem(t, bill, "fee-1", 1500), 1500, 1)
-	mustFinalise(ctx, t, store, closed)
-	mustFinalise(ctx, t, store, closed)
+	tests := []struct {
+		bill        *feesv1.Bill
+		chargeEvent string
+		outcome     string
+		total       int64
+	}{
+		{bill: charged, chargeEvent: "charge_succeeded", outcome: "succeeded", total: 1500},
+		{bill: declined, chargeEvent: "charge_failed", outcome: "failed", total: 250},
+	}
 
-	for _, outcome := range []*feesv1.Bill{charged, charged, failedLater} {
-		if err := store.RecordBillCharge(ctx, outcome); err != nil {
-			t.Fatalf("RecordBillCharge(%s): %v", outcome.GetChargeStatus(), err)
+	for _, tt := range tests {
+		want := []billEvent{
+			{Event: "opened", Status: openKey, OccurredAt: tt.bill.GetCreatedAt().AsTime()},
+			{
+				Event: closedKey, Status: closedKey, CloseReason: requestedKey, ChargeStatus: "pending",
+				TotalMinor: tt.total, LineItemCount: 1, OccurredAt: tt.bill.GetClosedAt().AsTime(),
+			},
+			{
+				Event: tt.chargeEvent, Status: closedKey, CloseReason: requestedKey, ChargeStatus: tt.outcome,
+				TotalMinor: tt.total, LineItemCount: 1, OccurredAt: tt.bill.GetChargeCompletedAt().AsTime(),
+			},
 		}
-	}
 
-	mustFinalise(ctx, t, store, closed)
-
-	want := []billEvent{
-		{Event: "opened", Status: "open", OccurredAt: bill.GetCreatedAt().AsTime()},
-		{
-			Event: closedKey, Status: closedKey, CloseReason: "requested", ChargeStatus: "pending", TotalMinor: 1500,
-			LineItemCount: 1, OccurredAt: closed.GetClosedAt().AsTime(),
-		},
-		{
-			Event: "charge_succeeded", Status: closedKey, CloseReason: "requested", ChargeStatus: "succeeded",
-			TotalMinor: 1500, LineItemCount: 1, OccurredAt: charged.GetChargeCompletedAt().AsTime(),
-		},
-	}
-
-	if diff := cmp.Diff(want, storedEvents(ctx, t, bill.GetId())); diff != "" {
-		t.Errorf("bill events (-want +got):\n%s", diff)
+		if diff := cmp.Diff(want, storedEvents(ctx, t, tt.bill.GetId())); diff != "" {
+			t.Errorf("%s bill events (-want +got):\n%s", tt.outcome, diff)
+		}
 	}
 }
 
@@ -376,93 +244,13 @@ func TestSchema_BillEventsAreAppendOnly(t *testing.T) {
 			t.Parallel()
 
 			ctx, store := begin(t)
-			bill := openBill(t, customer, december, usd)
-			mustInsert(ctx, t, store, bill)
+			bill := finishedBill(t, customer, december, usd, 0, 0)
+			mustStore(ctx, t, store, bill)
 
 			if _, err := repository.DatabaseForTest().Exec(ctx, statement, bill.GetId()); err == nil {
 				t.Errorf("%s: succeeded, want bills_events to refuse it", statement)
 			}
 		})
-	}
-}
-
-func TestStore_WritesToAMissingBillFail(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	closed := closeBill(t, openBill(t, customer, december, usd), 0, 0)
-
-	if err := store.FinaliseBill(ctx, closed, nil); err == nil {
-		t.Error("FinaliseBill of a missing bill succeeded")
-	}
-
-	if err := store.RecordBillCharge(ctx, closed); err == nil {
-		t.Error("RecordBillCharge of a missing bill succeeded")
-	}
-
-	if err := store.RecordLineItem(ctx, lineItem(t, closed, "fee-1", 100), usdAmount(t, 100), 1); err == nil {
-		t.Error("RecordLineItem of a missing bill succeeded")
-	}
-}
-
-func TestStore_GetCurrentBill(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	now := december.Add(20 * 24 * time.Hour)
-
-	monthly := openBill(t, customer, december, usd)
-	overlapping := openBill(t, customer, december.Add(14*24*time.Hour), "GEL")
-	closedLater := openBill(t, customer, december.Add(16*24*time.Hour), usd)
-	future := openBill(t, customer, now.Add(time.Hour), usd)
-	otherCustomer := openBill(t, "cust_2", december.Add(17*24*time.Hour), usd)
-
-	for _, bill := range []*feesv1.Bill{monthly, overlapping, closedLater, future, otherCustomer} {
-		mustInsert(ctx, t, store, bill)
-	}
-
-	mustFinalise(ctx, t, store, closeBill(t, closedLater, 0, 0))
-
-	current, err := store.GetCurrentBill(ctx, customer, now)
-	if err != nil {
-		t.Fatalf("GetCurrentBill: %v", err)
-	}
-
-	if current.GetId() != overlapping.GetId() {
-		t.Errorf("GetCurrentBill = bill starting %s, want the open bill with the latest start, %s, whatever its "+
-			"currency", current.GetPeriodStartAt().AsTime(), overlapping.GetPeriodStartAt().AsTime())
-	}
-
-	if _, err := store.GetCurrentBill(ctx, "cust_3", now); !errors.Is(err, repository.ErrNotFound) {
-		t.Errorf("GetCurrentBill of a customer with no bills: error = %v, want %v", err, repository.ErrNotFound)
-	}
-}
-
-func TestStore_GetCurrentBillDuringTheGracePeriod(t *testing.T) {
-	t.Parallel()
-
-	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd) // Ends 1 January, with a 24-hour grace period.
-	mustInsert(ctx, t, store, bill)
-
-	end := bill.GetPeriodEndAt().AsTime()
-
-	current, err := store.GetCurrentBill(ctx, customer, end.Add(23*time.Hour))
-	if err != nil || current.GetId() != bill.GetId() {
-		t.Errorf("GetCurrentBill in the grace period = %v, %v; want the bill, which still accepts fees", current, err)
-	}
-
-	if _, err := store.GetCurrentBill(ctx, customer, end.Add(24*time.Hour)); !errors.Is(err, repository.ErrNotFound) {
-		t.Errorf("GetCurrentBill once the grace period has run out: error = %v, want %v", err, repository.ErrNotFound)
-	}
-
-	// Once the next period's bill exists, it is the current one.
-	next := openBill(t, customer, end, usd)
-	mustInsert(ctx, t, store, next)
-
-	current, err = store.GetCurrentBill(ctx, customer, end.Add(time.Hour))
-	if err != nil || current.GetId() != next.GetId() {
-		t.Errorf("GetCurrentBill with the next period's bill open = %v, %v; want the next bill", current, err)
 	}
 }
 
@@ -474,13 +262,13 @@ func TestStore_ListBillsFiltersAndPages(t *testing.T) {
 	var wantUSD []string // cust_1's USD bills, newest period first.
 
 	for month := range 5 {
-		bill := openBill(t, customer, december.AddDate(0, month, 0), usd)
-		mustInsert(ctx, t, store, bill)
+		bill := finishedBill(t, customer, december.AddDate(0, month, 0), usd, 0, 0)
+		mustStore(ctx, t, store, bill)
 		wantUSD = append([]string{bill.GetId()}, wantUSD...)
 	}
 
-	mustInsert(ctx, t, store, openBill(t, customer, december, "GEL"))
-	mustInsert(ctx, t, store, openBill(t, "cust_2", december, usd))
+	mustStore(ctx, t, store, finishedBill(t, customer, december, "GEL", 0, 0))
+	mustStore(ctx, t, store, finishedBill(t, "cust_2", december, usd, 0, 0))
 
 	request := &feesv1.ListBillsRequest{CustomerId: customer, CurrencyCode: usd, PageSize: 2}
 	got := listAllBills(ctx, t, store, request)
@@ -495,9 +283,18 @@ func TestStore_ListBillsFiltersAndPages(t *testing.T) {
 			len(all.GetBills()), all.GetNextPageToken(), err)
 	}
 
-	closedOnly, err := store.ListBills(ctx, &feesv1.ListBillsRequest{Status: feesv1.BillStatus_BILL_STATUS_CLOSED})
-	if err != nil || len(closedOnly.GetBills()) != 0 {
-		t.Errorf("ListBills of closed bills = %d bills, %v; want none", len(closedOnly.GetBills()), err)
+	openOnly, err := store.ListBills(ctx, &feesv1.ListBillsRequest{Status: feesv1.BillStatus_BILL_STATUS_OPEN})
+	if err != nil || len(openOnly.GetBills()) != 0 {
+		t.Errorf("ListBills of open bills = %d bills, %v; want none: open bills are not stored",
+			len(openOnly.GetBills()), err)
+	}
+
+	// The token ListBills issues when the running bills are done starts the stored ones from the first.
+	request = &feesv1.ListBillsRequest{CustomerId: customer, CurrencyCode: usd}
+	request.PageToken = pagetoken.Encode(&storagev1.PageToken{FilterDigest: pagetoken.ForBills(request), Stored: true})
+
+	if got := listAllBills(ctx, t, store, request); !cmp.Equal(wantUSD, got) {
+		t.Errorf("listed from the start of the stored bills = %v, want %v", got, wantUSD)
 	}
 }
 
@@ -507,7 +304,7 @@ func TestStore_ListBillsRejectsBadPageTokens(t *testing.T) {
 	ctx, store := begin(t)
 
 	for month := range 3 {
-		mustInsert(ctx, t, store, openBill(t, customer, december.AddDate(0, month, 0), usd))
+		mustStore(ctx, t, store, finishedBill(t, customer, december.AddDate(0, month, 0), usd, 0, 0))
 	}
 
 	first, err := store.ListBills(ctx, &feesv1.ListBillsRequest{CustomerId: customer, PageSize: 1})
@@ -532,11 +329,17 @@ func TestStore_ListBillsRejectsBadPageTokens(t *testing.T) {
 		"id not a UUID": {CustomerId: customer, PageToken: tampered(func(token *storagev1.PageToken) {
 			token.AfterId = "not-a-uuid"
 		})},
+		"two positions": {CustomerId: customer, PageToken: tampered(func(token *storagev1.PageToken) {
+			token.Stored = true
+		})},
+		"continues the running bills": {CustomerId: customer, PageToken: tampered(func(token *storagev1.PageToken) {
+			token.AfterTime, token.AfterId, token.RunningPageToken = nil, "", []byte("visibility")
+		})},
 	}
 
 	for name, request := range tokens {
-		if _, err := store.ListBills(ctx, request); !errors.Is(err, repository.ErrInvalidPageToken) {
-			t.Errorf("%s: error = %v, want %v", name, err, repository.ErrInvalidPageToken)
+		if _, err := store.ListBills(ctx, request); !errors.Is(err, pagetoken.ErrInvalid) {
+			t.Errorf("%s: error = %v, want %v", name, err, pagetoken.ErrInvalid)
 		}
 	}
 }
@@ -545,16 +348,14 @@ func TestStore_ListBillLineItemsInTheOrderTheWorkflowAddedThem(t *testing.T) {
 	t.Parallel()
 
 	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
+	bill := finishedBill(t, customer, december, usd, 200, 2)
 
 	// The second item's ID is generated first, as on a worker whose clock runs behind, so ID order is wrong.
 	second := lineItem(t, bill, "fee-2", 100)
 	first := lineItem(t, bill, "fee-1", 100)
 	second.CreatedAt = timestamppb.New(first.GetCreatedAt().AsTime().Add(time.Minute))
 
-	mustRecord(ctx, t, store, first, 100, 1)
-	mustRecord(ctx, t, store, second, 200, 2)
+	mustStore(ctx, t, store, bill, first, second)
 
 	var got []string
 
@@ -586,16 +387,18 @@ func TestStore_ListBillLineItemsPages(t *testing.T) {
 	t.Parallel()
 
 	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
+	bill := finishedBill(t, customer, december, usd, 500, 5)
 
 	want := make([]string, 0, 5)
+	items := make([]*feesv1.LineItem, 0, 5)
 
 	for i := range 5 {
 		item := lineItem(t, bill, fmt.Sprintf("fee-%d", i), 100)
-		mustRecord(ctx, t, store, item, int64(100*(i+1)), int64(i+1))
+		items = append(items, item)
 		want = append(want, item.GetId())
 	}
+
+	mustStore(ctx, t, store, bill, items...)
 
 	var got []string
 
@@ -627,8 +430,8 @@ func TestStore_ListBillLineItemsOfAnEmptyOrMissingBill(t *testing.T) {
 	t.Parallel()
 
 	ctx, store := begin(t)
-	bill := openBill(t, customer, december, usd)
-	mustInsert(ctx, t, store, bill)
+	bill := finishedBill(t, customer, december, usd, 0, 0)
+	mustStore(ctx, t, store, bill)
 
 	empty, err := store.ListBillLineItems(ctx, &feesv1.ListBillLineItemsRequest{BillId: bill.GetId()})
 	if err != nil || len(empty.GetLineItems()) != 0 {
@@ -694,25 +497,29 @@ func openBill(t *testing.T, customerID string, periodStart time.Time, currencyCo
 	}
 }
 
-// closeBill returns bill as the workflow closes it, with the given total and count.
-func closeBill(t *testing.T, bill *feesv1.Bill, totalMinor, lineItemCount int64) *feesv1.Bill {
+// finishedBill returns a bill for one month from periodStart as its workflow stores it: closed at the end of the
+// period, charged a minute later, with the given total and count.
+func finishedBill(
+	t *testing.T, customerID string, periodStart time.Time, currencyCode string, totalMinor, lineItemCount int64,
+) *feesv1.Bill {
 	t.Helper()
 
-	closed := proto.CloneOf(bill)
-	closed.Status = feesv1.BillStatus_BILL_STATUS_CLOSED
-	closed.CloseReason = feesv1.CloseReason_CLOSE_REASON_REQUESTED
-	closed.ClosedAt = timestamppb.New(bill.GetPeriodEndAt().AsTime())
-	closed.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_PENDING
-	closed.LineItemCount = lineItemCount
+	bill := openBill(t, customerID, periodStart, currencyCode)
+	bill.Status = feesv1.BillStatus_BILL_STATUS_CLOSED
+	bill.CloseReason = feesv1.CloseReason_CLOSE_REASON_REQUESTED
+	bill.ClosedAt = timestamppb.New(bill.GetPeriodEndAt().AsTime())
+	bill.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
+	bill.ChargeCompletedAt = timestamppb.New(bill.GetPeriodEndAt().AsTime().Add(time.Minute))
+	bill.LineItemCount = lineItemCount
 
-	total, err := money.FromMinorUnits(totalMinor, bill.GetCurrencyCode())
+	total, err := money.FromMinorUnits(totalMinor, currencyCode)
 	if err != nil {
 		t.Fatalf("FromMinorUnits: %v", err)
 	}
 
-	closed.Total = total
+	bill.Total = total
 
-	return closed
+	return bill
 }
 
 func lineItem(t *testing.T, bill *feesv1.Bill, key string, minorUnits int64) *feesv1.LineItem {
@@ -741,29 +548,27 @@ func usdAmount(t *testing.T, minorUnits int64) *moneypb.Money {
 	return amount
 }
 
-func mustInsert(ctx context.Context, t *testing.T, store *repository.Store, bill *feesv1.Bill) {
-	t.Helper()
-
-	if err := store.InsertBill(ctx, bill); err != nil {
-		t.Fatalf("InsertBill: %v", err)
-	}
-}
-
-func mustRecord(
-	ctx context.Context, t *testing.T, store *repository.Store, item *feesv1.LineItem, totalMinor, count int64,
+func mustStore(
+	ctx context.Context, t *testing.T, store *repository.Store, bill *feesv1.Bill, lineItems ...*feesv1.LineItem,
 ) {
 	t.Helper()
 
-	if err := store.RecordLineItem(ctx, item, usdAmount(t, totalMinor), count); err != nil {
-		t.Fatalf("RecordLineItem: %v", err)
+	if err := store.StoreBill(ctx, bill, lineItems); err != nil {
+		t.Fatalf("StoreBill: %v", err)
 	}
 }
 
-func mustFinalise(ctx context.Context, t *testing.T, store *repository.Store, bill *feesv1.Bill, ids ...string) {
+// insertOpenRow writes an open bill row directly, as no code path stores one any more.
+func insertOpenRow(ctx context.Context, t *testing.T, billID string) {
 	t.Helper()
 
-	if err := store.FinaliseBill(ctx, bill, ids); err != nil {
-		t.Fatalf("FinaliseBill: %v", err)
+	_, err := repository.DatabaseForTest().Exec(ctx, `
+		insert into bills (id, customer_id, currency_code, status, period_start_at, period_end_at,
+			close_grace_period_ns, created_at)
+		values ($1, $2, $3, 'open', $4, $5, 0, $4)`,
+		billID, customer, usd, december, december.AddDate(0, 1, 0))
+	if err != nil {
+		t.Fatalf("inserting an open bill row: %v", err)
 	}
 }
 

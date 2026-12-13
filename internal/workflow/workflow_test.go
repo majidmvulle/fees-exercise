@@ -4,16 +4,14 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
-	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
-	sdkworkflow "go.temporal.io/sdk/workflow"
 	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -29,8 +27,10 @@ const (
 	customerID  = "cust_42"
 	gracePeriod = 24 * time.Hour
 	feeText     = "fee"
-	usd         = "USD"
-	gel         = "GEL"
+	// firstFee is the idempotency key of a bill's first line item.
+	firstFee = "fee-1"
+	usd      = "USD"
+	gel      = "GEL"
 	// rateGELToUSD is the rate the tests convert lari to dollars at.
 	rateGELToUSD = "0.385"
 )
@@ -48,7 +48,7 @@ type billTest struct {
 	env        *testsuite.TestWorkflowEnvironment
 	activities *workflow.Activities
 	input      *workflowv1.BillWorkflowInput
-	finalised  *workflowv1.FinaliseBillInput
+	stored     *workflowv1.StoreBillInput
 }
 
 // updateOutcome is what happened to one Update.
@@ -91,10 +91,16 @@ func TestBillWorkflow_ClosesOnSignalAndChargesTheTotal(t *testing.T) {
 		t.Errorf("closed_at = %s, want %s", bill.GetClosedAt().AsTime(), want)
 	}
 
-	finalised := bt.lastFinaliseInput()
-	if len(finalised.GetLineItemIds()) != 2 || finalised.GetBill().GetStatus() != feesv1.BillStatus_BILL_STATUS_CLOSED {
-		t.Errorf("FinaliseBill got %d line items and status %s, want 2 and CLOSED",
-			len(finalised.GetLineItemIds()), finalised.GetBill().GetStatus())
+	stored := bt.storedInput()
+	if len(stored.GetLineItems()) != 2 || !proto.Equal(stored.GetBill(), bill) {
+		t.Errorf("StoreBill got %d line items and bill %v, want 2 and the finished bill %v",
+			len(stored.GetLineItems()), stored.GetBill(), bill)
+	}
+
+	for i, key := range []string{firstFee, "fee-2"} {
+		if got := stored.GetLineItems()[i].GetIdempotencyKey(); got != key {
+			t.Errorf("stored line item %d = %s, want %s", i, got, key)
+		}
 	}
 }
 
@@ -124,10 +130,10 @@ func TestBillWorkflow_ClosesAtOnceWhenTheCloseTimeHasAlreadyPassed(t *testing.T)
 	bill := bt.run()
 
 	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_PERIOD_ENDED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
-	bt.env.AssertNumberOfCalls(t, "RecordBill", 1)
+	bt.env.AssertNumberOfCalls(t, "StoreBill", 1)
 }
 
-func TestBillWorkflow_InitialiseStoresTheBillOnce(t *testing.T) {
+func TestBillWorkflow_OnlyTheFirstInitialiseCreates(t *testing.T) {
 	t.Parallel()
 
 	bt := newBillTest(t)
@@ -142,11 +148,16 @@ func TestBillWorkflow_InitialiseStoresTheBillOnce(t *testing.T) {
 	assertCompleted(t, first)
 	assertCompleted(t, second)
 
+	if !resultOf[*workflowv1.InitialiseResult](t, first).GetCreated() {
+		t.Error("first Initialise reported created = false, want true")
+	}
+
 	if resultOf[*workflowv1.InitialiseResult](t, second).GetCreated() {
 		t.Error("second Initialise reported created = true, want false")
 	}
 
-	bt.env.AssertNumberOfCalls(t, "RecordBill", 1)
+	// Nothing is stored while the bill is open: the only storage is the finished bill.
+	bt.env.AssertNumberOfCalls(t, "StoreBill", 1)
 }
 
 func TestBillWorkflow_RejectsInvalidLineItems(t *testing.T) {
@@ -184,13 +195,11 @@ func TestBillWorkflow_RejectsInvalidLineItems(t *testing.T) {
 
 			bt := newBillTest(t)
 			bt.allowStorageAndCharge()
-			bt.input.Recorded = true
 			bt.input.GetBill().Total = usdAmount(t, tt.totalMinor)
 
 			if tt.maxItems > 0 {
 				bt.input.Limits = &workflowv1.Limits{MaxLineItems: tt.maxItems}
-				bt.input.LineItems = []*feesv1.LineItem{lineItem(t, "earlier", "Earlier fee", 1)}
-				bt.input.GetBill().LineItemCount = 1
+				bt.addAt(time.Second, "earlier", "Earlier fee", usdAmount(t, 1))
 			}
 
 			outcome := bt.addAt(time.Minute, "new", feeText, tt.amount)
@@ -198,7 +207,7 @@ func TestBillWorkflow_RejectsInvalidLineItems(t *testing.T) {
 			bt.run()
 
 			assertRejected(t, outcome, tt.wantType)
-			bt.env.AssertNotCalled(t, "RecordLineItem", mock.Anything, mock.Anything)
+			assertNotStored(t, bt.storedInput(), "new")
 		})
 	}
 }
@@ -224,33 +233,17 @@ func TestBillWorkflow_RejectsLineItemsPastTheSizeLimit(t *testing.T) {
 
 			bt := newBillTest(t)
 			bt.allowStorageAndCharge()
-			bt.input.Recorded = true
 			bt.input.Limits = &workflowv1.Limits{MaxLineItemsBytes: tt.maxBytes}
-			bt.input.LineItems = []*feesv1.LineItem{lineItem(t, "earlier", "Earlier fee", 1)}
-			bt.input.GetBill().LineItemCount = 1
-			bt.input.GetBill().Total = usdAmount(t, 1)
+			bt.addAt(time.Second, "earlier", "Earlier fee", usdAmount(t, 1))
 
 			outcome := bt.addAt(time.Minute, "new", tt.text, &moneypb.Money{CurrencyCode: usd, Units: 1})
 			bt.signalCloseAt(time.Hour)
 			bt.run()
 
 			assertRejected(t, outcome, workflow.ErrorTypeTooManyLineItems)
-			bt.env.AssertNotCalled(t, "RecordLineItem", mock.Anything, mock.Anything)
+			assertNotStored(t, bt.storedInput(), "new")
 		})
 	}
-}
-
-func TestBillWorkflow_RejectsLineItemsBeforeTheBillIsStored(t *testing.T) {
-	t.Parallel()
-
-	bt := newBillTest(t)
-	bt.allowStorageAndCharge()
-
-	outcome := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 100))
-	bt.signalCloseAt(time.Hour)
-	bt.run()
-
-	assertRejected(t, outcome, workflow.ErrorTypeBillNotReady)
 }
 
 func TestBillWorkflow_RejectsLineItemsBeforeThePeriodStarts(t *testing.T) {
@@ -258,7 +251,6 @@ func TestBillWorkflow_RejectsLineItemsBeforeThePeriodStarts(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
 	bt.input.GetBill().PeriodStartAt = timestamppb.New(startTime.Add(time.Hour))
 
 	early := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 100))
@@ -278,7 +270,6 @@ func TestBillWorkflow_RejectsLineItemsOnceClosing(t *testing.T) {
 	bt := newBillTest(t)
 	bt.allowStorage()
 	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).After(time.Hour).Return(nil)
-	bt.input.Recorded = true
 
 	bt.signalCloseAt(time.Minute)
 	outcome := bt.addAt(10*time.Minute, "late-fee", "Late fee", usdAmount(t, 100))
@@ -297,7 +288,6 @@ func TestBillWorkflow_RepeatedKeyReturnsTheOriginalLineItem(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
 
 	first := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
 	retry := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
@@ -314,7 +304,10 @@ func TestBillWorkflow_RepeatedKeyReturnsTheOriginalLineItem(t *testing.T) {
 	}
 
 	assertTotal(t, bill.GetTotal(), 1500)
-	bt.env.AssertNumberOfCalls(t, "RecordLineItem", 1)
+
+	if stored := bt.storedInput().GetLineItems(); len(stored) != 1 {
+		t.Errorf("stored %d line items, want 1", len(stored))
+	}
 }
 
 func TestBillWorkflow_RejectsAKeyReusedForADifferentLineItem(t *testing.T) {
@@ -322,7 +315,6 @@ func TestBillWorkflow_RejectsAKeyReusedForADifferentLineItem(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
 
 	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
 	reused := bt.addAt(2*time.Minute, "fee-1", "Wire fee", usdAmount(t, 9999))
@@ -334,30 +326,24 @@ func TestBillWorkflow_RejectsAKeyReusedForADifferentLineItem(t *testing.T) {
 	assertTotal(t, bill.GetTotal(), 1500)
 }
 
-func TestBillWorkflow_FailedStorageLeavesTheBillUnchanged(t *testing.T) {
+func TestBillWorkflow_RetriesStoringTheFinishedBillUntilItSucceeds(t *testing.T) {
 	t.Parallel()
 
 	bt := newBillTest(t)
-	bt.input.Recorded = true
-	// Registered first, so its three failures (one call and two retries) come before the success allowStorage adds.
-	bt.env.OnActivity(bt.activities.RecordLineItem, mock.Anything, mock.Anything).Return(errDatabase).Times(3)
+	// Registered first, so its failures come before the success allowStorage adds.
+	bt.env.OnActivity(bt.activities.StoreBill, mock.Anything, mock.Anything).Return(errDatabase).Times(5)
 	bt.allowStorageAndCharge()
 
-	failed := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
-	retried := bt.addAt(time.Hour, "fee-1", "Wire fee", usdAmount(t, 1500))
-	bt.signalCloseAt(2 * time.Hour)
+	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
+	bt.signalCloseAt(time.Hour)
 
 	bill := bt.run()
 
-	if !failed.done || !hasErrorType(failed.err, workflow.ErrorTypeStorageUnavailable) {
-		t.Fatalf("first add = %+v, want it to fail with %s", failed, workflow.ErrorTypeStorageUnavailable)
-	}
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
+	bt.env.AssertNumberOfCalls(t, "StoreBill", 6)
 
-	assertCompleted(t, retried)
-	assertTotal(t, bill.GetTotal(), 1500)
-
-	if bill.GetLineItemCount() != 1 {
-		t.Errorf("line_item_count = %d, want 1", bill.GetLineItemCount())
+	if stored := bt.storedInput().GetLineItems(); len(stored) != 1 {
+		t.Errorf("stored %d line items, want 1", len(stored))
 	}
 }
 
@@ -366,7 +352,6 @@ func TestBillWorkflow_ConvertsAFeeInAnotherCurrency(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
 
 	gel := &moneypb.Money{CurrencyCode: gel, Units: 10}
 	converted := &workflowv1.ConvertAmountResult{
@@ -410,7 +395,6 @@ func TestBillWorkflow_RetryOfAConvertedFeeNeedsNoRate(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
 
 	gel := &moneypb.Money{CurrencyCode: gel, Units: 10}
 	converted := &workflowv1.ConvertAmountResult{Amount: usdAmount(t, 385), ExchangeRate: rateGELToUSD}
@@ -455,7 +439,6 @@ func TestBillWorkflow_FailedConversionLeavesTheBillUnchanged(t *testing.T) {
 
 			bt := newBillTest(t)
 			bt.allowStorageAndCharge()
-			bt.input.Recorded = true
 			bt.env.OnActivity(bt.activities.ConvertAmount, mock.Anything, mock.Anything).Return(nil, tt.err)
 
 			failed := bt.addAt(time.Minute, "fee-1", "Georgian wire fee", &moneypb.Money{CurrencyCode: gel, Units: 10})
@@ -468,7 +451,7 @@ func TestBillWorkflow_FailedConversionLeavesTheBillUnchanged(t *testing.T) {
 			}
 
 			assertTotal(t, bill.GetTotal(), 0)
-			bt.env.AssertNotCalled(t, "RecordLineItem", mock.Anything, mock.Anything)
+			assertNotStored(t, bt.storedInput(), "fee-1")
 		})
 	}
 }
@@ -478,7 +461,6 @@ func TestBillWorkflow_MarksADeclinedChargeFailed(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorage()
-	bt.input.Recorded = true
 
 	declined := temporal.NewNonRetryableApplicationError("declined", workflow.ErrorTypePaymentDeclined, nil)
 	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).Return(declined)
@@ -495,7 +477,6 @@ func TestBillWorkflow_GivesUpOnTheChargeAfterTheRetryWindow(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorage()
-	bt.input.Recorded = true
 	bt.input.Limits = &workflowv1.Limits{ChargeRetryWindow: durationpb.New(30 * time.Second)}
 	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).Return(errors.New("provider down"))
 	bt.signalCloseAt(time.Minute)
@@ -509,67 +490,26 @@ func TestBillWorkflow_GivesUpOnTheChargeAfterTheRetryWindow(t *testing.T) {
 	}
 }
 
-func TestBillWorkflow_ResumesStateCarriedByContinueAsNew(t *testing.T) {
+func TestBillWorkflow_ACloseSignalIsNeverLost(t *testing.T) {
 	t.Parallel()
 
+	// A Close signal arriving as Temporal suggests continuing as new is handled: the workflow never continues as new,
+	// so the suggestion changes nothing.
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
-	bt.input.LineItems = []*feesv1.LineItem{lineItem(t, "fee-1", "Wire fee", 1500)}
-	bt.input.GetBill().Total = usdAmount(t, 1500)
-	bt.input.GetBill().LineItemCount = 1
 
-	retry := bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
-	next := bt.addAt(2*time.Minute, "fee-2", "FX markup", usdAmount(t, 250))
-	bt.signalCloseAt(time.Hour)
+	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
+	bt.env.RegisterDelayedCallback(func() {
+		bt.env.SetContinueAsNewSuggested(true)
+		bt.env.SignalWorkflow(workflow.SignalClose, nil)
+	}, time.Hour)
 
 	bill := bt.run()
 
-	assertCompleted(t, retry)
-	assertCompleted(t, next)
-	assertTotal(t, bill.GetTotal(), 1750)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
 
-	ids := bt.lastFinaliseInput().GetLineItemIds()
-	if len(ids) != 2 || ids[0] != bt.input.GetLineItems()[0].GetId() {
-		t.Errorf("FinaliseBill line items = %v, want the carried item first, then the new one", ids)
-	}
-
-	bt.env.AssertNumberOfCalls(t, "RecordLineItem", 1)
-}
-
-func TestBillWorkflow_ContinuesAsNewWithItsStateWhenSuggested(t *testing.T) {
-	t.Parallel()
-
-	bt := newBillTest(t)
-	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
-
-	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
-	bt.env.RegisterDelayedCallback(func() { bt.env.SetContinueAsNewSuggested(true) }, 2*time.Minute)
-
-	bt.env.ExecuteWorkflow(workflow.BillWorkflow, bt.input)
-
-	var continued *sdkworkflow.ContinueAsNewError
-	if err := bt.env.GetWorkflowError(); !errors.As(err, &continued) {
-		t.Fatalf("workflow error = %v, want continue-as-new", err)
-	}
-
-	var next workflowv1.BillWorkflowInput
-	if err := converter.GetDefaultDataConverter().FromPayloads(continued.Input, &next); err != nil {
-		t.Fatalf("decoding the next run's input: %v", err)
-	}
-
-	items := next.GetLineItems()
-	if !next.GetRecorded() || len(items) != 1 || items[0].GetIdempotencyKey() != "fee-1" {
-		t.Errorf("next run's input = recorded %t with %d line items, want recorded with fee-1",
-			next.GetRecorded(), len(items))
-	}
-
-	assertTotal(t, next.GetBill().GetTotal(), 1500)
-
-	if next.GetLimits().GetMaxLineItems() != workflow.DefaultMaxLineItems {
-		t.Errorf("next run's max_line_items = %d, want the default %d", next.GetLimits().GetMaxLineItems(),
-			workflow.DefaultMaxLineItems)
+	if want := startTime.Add(time.Hour); !bill.GetClosedAt().AsTime().Equal(want) {
+		t.Errorf("closed_at = %s, want %s, when the signal arrived", bill.GetClosedAt().AsTime(), want)
 	}
 }
 
@@ -578,7 +518,6 @@ func TestBillWorkflow_QueryReturnsTheBill(t *testing.T) {
 
 	bt := newBillTest(t)
 	bt.allowStorageAndCharge()
-	bt.input.Recorded = true
 	bt.addAt(time.Minute, "fee-1", "Wire fee", usdAmount(t, 1500))
 
 	var queried feesv1.Bill
@@ -604,6 +543,41 @@ func TestBillWorkflow_QueryReturnsTheBill(t *testing.T) {
 	}
 
 	assertTotal(t, queried.GetTotal(), 1500)
+}
+
+func TestBillWorkflow_QueryPagesTheLineItems(t *testing.T) {
+	t.Parallel()
+
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+
+	keys := []string{"page-fee-1", "page-fee-2", "page-fee-3"}
+	for i, key := range keys {
+		bt.addAt(time.Duration(i+1)*time.Minute, key, "Wire fee", usdAmount(t, 100))
+	}
+
+	var pages []*workflowv1.LineItemsPage
+
+	bt.env.RegisterDelayedCallback(func() { pages = bt.queryLineItemPages(2, 2) }, time.Hour)
+	bt.signalCloseAt(2 * time.Hour)
+
+	bt.run()
+
+	if len(pages) != 2 || !pages[0].GetMore() || pages[1].GetMore() {
+		t.Fatalf("pages = %v, want two, the first saying more follow", pages)
+	}
+
+	var listed []string
+
+	for _, page := range pages {
+		for _, item := range page.GetLineItems() {
+			listed = append(listed, item.GetIdempotencyKey())
+		}
+	}
+
+	if !slices.Equal(listed, keys) {
+		t.Errorf("listed %v, want %v in the order they were added", listed, keys)
+	}
 }
 
 func newBillTest(t *testing.T) *billTest {
@@ -642,17 +616,14 @@ func newBill(t *testing.T) *feesv1.Bill {
 	}
 }
 
-// allowStorage lets every storage activity succeed, remembering what FinaliseBill was given.
+// allowStorage lets StoreBill succeed, remembering what it was given.
 func (bt *billTest) allowStorage() {
-	bt.env.OnActivity(bt.activities.RecordBill, mock.Anything, mock.Anything).Return(nil)
-	bt.env.OnActivity(bt.activities.RecordLineItem, mock.Anything, mock.Anything).Return(nil)
-	bt.env.OnActivity(bt.activities.FinaliseBill, mock.Anything, mock.Anything).Return(
-		func(_ context.Context, input *workflowv1.FinaliseBillInput) error {
-			bt.finalised = input
+	bt.env.OnActivity(bt.activities.StoreBill, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, input *workflowv1.StoreBillInput) error {
+			bt.stored = input
 
 			return nil
 		})
-	bt.env.OnActivity(bt.activities.RecordBillCharge, mock.Anything, mock.Anything).Return(nil)
 }
 
 // allowStorageAndCharge lets every activity succeed.
@@ -717,15 +688,46 @@ func (bt *billTest) run() *feesv1.Bill {
 	return &bill
 }
 
-// lastFinaliseInput returns what the workflow passed to FinaliseBill.
-func (bt *billTest) lastFinaliseInput() *workflowv1.FinaliseBillInput {
+// queryLineItemPages queries the running workflow for count pages of line items of pageSize each, following each
+// page from the last item of the one before.
+func (bt *billTest) queryLineItemPages(count int, pageSize int32) []*workflowv1.LineItemsPage {
 	bt.t.Helper()
 
-	if bt.finalised == nil {
-		bt.t.Fatal("FinaliseBill was not called")
+	pages := make([]*workflowv1.LineItemsPage, 0, count)
+	query := &workflowv1.LineItemsQuery{PageSize: pageSize}
+
+	for range count {
+		encoded, err := bt.env.QueryWorkflow(workflow.QueryLineItems, query)
+		if err != nil {
+			bt.t.Errorf("QueryWorkflow: %v", err)
+
+			return pages
+		}
+
+		var page workflowv1.LineItemsPage
+		if err := encoded.Get(&page); err != nil || len(page.GetLineItems()) == 0 {
+			bt.t.Errorf("query result = %v, %v; want a page of line items", &page, err)
+
+			return pages
+		}
+
+		pages = append(pages, &page)
+		last := page.GetLineItems()[len(page.GetLineItems())-1]
+		query = &workflowv1.LineItemsQuery{AfterTime: last.GetCreatedAt(), AfterId: last.GetId(), PageSize: pageSize}
 	}
 
-	return bt.finalised
+	return pages
+}
+
+// storedInput returns what the workflow passed to StoreBill.
+func (bt *billTest) storedInput() *workflowv1.StoreBillInput {
+	bt.t.Helper()
+
+	if bt.stored == nil {
+		bt.t.Fatal("StoreBill was not called")
+	}
+
+	return bt.stored
 }
 
 func usdAmount(t *testing.T, minorUnits int64) *moneypb.Money {
@@ -737,19 +739,6 @@ func usdAmount(t *testing.T, minorUnits int64) *moneypb.Money {
 	}
 
 	return amount
-}
-
-func lineItem(t *testing.T, key, description string, minorUnits int64) *feesv1.LineItem {
-	t.Helper()
-
-	return &feesv1.LineItem{
-		Id:             uuid.Must(uuid.NewV7()).String(),
-		BillId:         workflow.BillID(customerID, startTime),
-		IdempotencyKey: key,
-		Description:    description,
-		Amount:         usdAmount(t, minorUnits),
-		CreatedAt:      timestamppb.New(startTime),
-	}
 }
 
 // resultOf returns an Update's result as T, failing the test if it holds something else.
@@ -777,6 +766,17 @@ func assertRejected(t *testing.T, outcome *updateOutcome, wantType string) {
 
 	if !hasErrorType(outcome.rejected, wantType) {
 		t.Errorf("update rejection = %v, want error type %s", outcome.rejected, wantType)
+	}
+}
+
+// assertNotStored fails the test if the stored bill holds a line item with the idempotency key.
+func assertNotStored(t *testing.T, stored *workflowv1.StoreBillInput, key string) {
+	t.Helper()
+
+	for _, item := range stored.GetLineItems() {
+		if item.GetIdempotencyKey() == key {
+			t.Errorf("line item %s was stored, want it rejected", key)
+		}
 	}
 }
 

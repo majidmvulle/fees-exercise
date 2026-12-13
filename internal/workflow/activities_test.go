@@ -6,81 +6,77 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/codes"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
 	"go.uber.org/mock/gomock"
 	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"sdk.encore.dev/v2/tracing/tracingtest"
 
+	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
 	"github.com/majidmvulle/fees-exercise/internal/exchange"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
 )
 
-func TestActivities_PassWritesToTheStore(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // The span recorder is process-wide, so the test can't share the process with another one.
+func TestActivities_StoreBillTracesEachAttempt(t *testing.T) {
+	spans := tracingtest.Install(t)
 
 	ctrl := gomock.NewController(t)
 	store := NewMockBillStore(ctrl)
 	activities := workflow.NewActivities(store, NewMockPaymentProvider(ctrl), NewMockExchangeRates(ctrl))
 
+	var suite testsuite.WorkflowTestSuite
+
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activities)
+
 	bill := newBill(t)
-	item := lineItem(t, "fee-1", "Wire fee", 1500)
-	total := usdAmount(t, 1500)
-	ids := []string{item.GetId()}
 
-	gomock.InOrder(
-		store.EXPECT().InsertBill(gomock.Any(), protoEq(bill)).Return(nil),
-		store.EXPECT().RecordLineItem(gomock.Any(), protoEq(item), protoEq(total), int64(1)).Return(nil),
-		store.EXPECT().FinaliseBill(gomock.Any(), protoEq(bill), ids).Return(nil),
-		store.EXPECT().RecordBillCharge(gomock.Any(), protoEq(bill)).Return(nil),
-	)
+	store.EXPECT().StoreBill(gomock.Any(), gomock.Any(), gomock.Any()).Return(errDatabase)
 
-	ctx := t.Context()
-
-	if err := activities.RecordBill(ctx, bill); err != nil {
-		t.Errorf("RecordBill: %v", err)
+	if _, err := env.ExecuteActivity(activities.StoreBill, &workflowv1.StoreBillInput{Bill: bill}); err == nil {
+		t.Fatal("StoreBill succeeded, want the store's error")
 	}
 
-	input := &workflowv1.RecordLineItemInput{LineItem: item, Total: total, LineItemCount: 1}
-	if err := activities.RecordLineItem(ctx, input); err != nil {
-		t.Errorf("RecordLineItem: %v", err)
+	span := spans.Find(t, "store_bill")
+
+	if id, _ := span.Attr("bill.id"); id.AsString() != bill.GetId() {
+		t.Errorf("span bill.id = %q, want %q", id.AsString(), bill.GetId())
 	}
 
-	if err := activities.FinaliseBill(ctx, &workflowv1.FinaliseBillInput{Bill: bill, LineItemIds: ids}); err != nil {
-		t.Errorf("FinaliseBill: %v", err)
+	if attempt, _ := span.Attr("attempt"); attempt.AsInt64() != 1 {
+		t.Errorf("span attempt = %d, want 1", attempt.AsInt64())
 	}
 
-	if err := activities.RecordBillCharge(ctx, bill); err != nil {
-		t.Errorf("RecordBillCharge: %v", err)
+	if span.StatusCode != codes.Error {
+		t.Errorf("span status = %v, want an error", span.StatusCode)
 	}
 }
 
-func TestActivities_ReturnStoreErrors(t *testing.T) {
+func TestActivities_StoreBillPassesTheFinishedBillToTheStore(t *testing.T) {
 	t.Parallel()
 
 	ctrl := gomock.NewController(t)
 	store := NewMockBillStore(ctrl)
 	activities := workflow.NewActivities(store, NewMockPaymentProvider(ctrl), NewMockExchangeRates(ctrl))
+
 	bill := newBill(t)
+	item := &feesv1.LineItem{Id: "0194f2a0-0000-7000-8000-000000000001", IdempotencyKey: "stored-fee"}
 
-	store.EXPECT().InsertBill(gomock.Any(), gomock.Any()).Return(errDatabase)
-	store.EXPECT().RecordLineItem(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(errDatabase)
-	store.EXPECT().FinaliseBill(gomock.Any(), gomock.Any(), gomock.Any()).Return(errDatabase)
-	store.EXPECT().RecordBillCharge(gomock.Any(), gomock.Any()).Return(errDatabase)
+	store.EXPECT().StoreBill(gomock.Any(), protoEq(bill), gomock.Len(1)).Return(nil)
+	store.EXPECT().StoreBill(gomock.Any(), gomock.Any(), gomock.Any()).Return(errDatabase)
 
-	ctx := t.Context()
-	calls := map[string]error{
-		"RecordBill":       activities.RecordBill(ctx, bill),
-		"RecordLineItem":   activities.RecordLineItem(ctx, &workflowv1.RecordLineItemInput{}),
-		"FinaliseBill":     activities.FinaliseBill(ctx, &workflowv1.FinaliseBillInput{Bill: bill}),
-		"RecordBillCharge": activities.RecordBillCharge(ctx, bill),
+	input := &workflowv1.StoreBillInput{Bill: bill, LineItems: []*feesv1.LineItem{item}}
+	if err := activities.StoreBill(t.Context(), input); err != nil {
+		t.Errorf("StoreBill: %v", err)
 	}
 
-	for name, err := range calls {
-		if !errors.Is(err, errDatabase) {
-			t.Errorf("%s error = %v, want it to wrap %v", name, err, errDatabase)
-		}
+	if err := activities.StoreBill(t.Context(), input); !errors.Is(err, errDatabase) {
+		t.Errorf("StoreBill error = %v, want it to wrap %v", err, errDatabase)
 	}
 }
 

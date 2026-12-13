@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
-	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"sdk.encore.dev/v2/tracing"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
@@ -19,36 +21,33 @@ import (
 
 //go:generate go tool mockgen -source=activities.go -destination=mocks_activities_test.go -package=workflow_test -mock_names=billStore=MockBillStore,paymentProvider=MockPaymentProvider,exchangeRates=MockExchangeRates
 
-// Retry settings. Storage writes a caller waits on give up after about a second, so the API can answer UNAVAILABLE
-// promptly; writes no caller waits on retry until they succeed; the charge backs off to 10s between attempts.
+// Retry settings. A conversion a caller waits on gives up after a few attempts, so the API can answer UNAVAILABLE
+// within its timeout; storing the finished bill retries until it succeeds; the charge backs off to 10s between
+// attempts.
 const (
-	storageAttemptTimeout   = 5 * time.Second
-	storageFirstRetry       = 200 * time.Millisecond
-	storageMaxAttempts      = 3
-	durableAttemptTimeout   = 10 * time.Second
-	durableFirstRetry       = time.Second
-	durableMaxRetryInterval = time.Minute
-	chargeAttemptTimeout    = 10 * time.Second
-	chargeFirstRetry        = time.Second
-	chargeMaxRetryInterval  = 10 * time.Second
-	retryBackoffCoefficient = 2
+	conversionAttemptTimeout = 5 * time.Second
+	conversionFirstRetry     = 200 * time.Millisecond
+	conversionMaxAttempts    = 3
+	durableAttemptTimeout    = 10 * time.Second
+	durableFirstRetry        = time.Second
+	durableMaxRetryInterval  = time.Minute
+	chargeAttemptTimeout     = 10 * time.Second
+	chargeFirstRetry         = time.Second
+	chargeMaxRetryInterval   = 10 * time.Second
+	retryBackoffCoefficient  = 2
+	// storeBillWarnAttempts is the StoreBill attempt from which a failure is logged as a warning: by then it has been
+	// failing for about a minute, longer than a database restart or failover takes.
+	storeBillWarnAttempts = 6
 )
 
 // ErrPaymentDeclined is returned by a payment provider when the charge was refused and retrying cannot help.
 var ErrPaymentDeclined = errors.New("payment declined")
 
-// billStore keeps the durable copy of bills that reads are served from. Every method must be idempotent: Temporal
-// retries activities, so each call can arrive more than once.
+// billStore keeps finished bills, which the API reads once their workflows are done. StoreBill must be idempotent:
+// Temporal retries activities, so a call can arrive again after an earlier one committed.
 type billStore interface {
-	// InsertBill stores a newly opened bill.
-	InsertBill(ctx context.Context, bill *feesv1.Bill) error
-	// RecordLineItem stores the line item and sets the bill's total and line item count, in one transaction. It
-	// keeps the total from the highest count it has seen, so an older retry never overwrites a newer total.
-	RecordLineItem(ctx context.Context, item *feesv1.LineItem, total *moneypb.Money, lineItemCount int64) error
-	// FinaliseBill stores the closed bill and deletes any stored line item whose ID is not in lineItemIDs.
-	FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs []string) error
-	// RecordBillCharge stores the bill's charge status and when the charge completed.
-	RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error
+	// StoreBill stores a finished bill and all its line items, in one transaction.
+	StoreBill(ctx context.Context, bill *feesv1.Bill, lineItems []*feesv1.LineItem) error
 }
 
 // paymentProvider charges a closed bill's total to the customer. Charge must be idempotent on the bill's ID, so a
@@ -63,7 +62,7 @@ type exchangeRates interface {
 	Rate(ctx context.Context, from, to string) (exchange.Rate, error)
 }
 
-// Activities are the bill workflow's side effects: storage writes, exchange rates and the charge.
+// Activities are the bill workflow's side effects: exchange rates, the charge and storing the finished bill.
 type Activities struct {
 	store    billStore
 	payments paymentProvider
@@ -111,30 +110,32 @@ func (a *Activities) ConvertAmount(
 	}, nil
 }
 
-// RecordBill stores a newly opened bill.
-func (a *Activities) RecordBill(ctx context.Context, bill *feesv1.Bill) error {
-	if err := a.store.InsertBill(ctx, bill); err != nil {
-		return fmt.Errorf("storing bill %s: %w", bill.GetId(), err)
+// StoreBill stores the finished bill with all its line items. The workflow retries it until it succeeds, however
+// long that takes: the bill has been charged, and Postgres is its only lasting record. Each attempt is a span with
+// the bill's ID and the attempt number, and from storeBillWarnAttempts on each failure is also logged as a warning,
+// so a bill that can't be stored is seen in traces and logs as well as in the SDK's failure metric.
+func (a *Activities) StoreBill(ctx context.Context, input *workflowv1.StoreBillInput) error {
+	billID := input.GetBill().GetId()
+
+	attempt := int32(1)
+	if activity.IsActivity(ctx) {
+		attempt = activity.GetInfo(ctx).Attempt
 	}
 
-	return nil
-}
+	ctx, span := tracing.Start(ctx, "store_bill")
+	defer span.End()
 
-// RecordLineItem stores a line item together with the bill totals that include it.
-func (a *Activities) RecordLineItem(ctx context.Context, input *workflowv1.RecordLineItemInput) error {
-	err := a.store.RecordLineItem(ctx, input.GetLineItem(), input.GetTotal(), input.GetLineItemCount())
-	if err != nil {
-		return fmt.Errorf("storing line item %s: %w", input.GetLineItem().GetId(), err)
-	}
+	span.SetAttributes(tracing.String("bill.id", billID), tracing.Int("attempt", int(attempt)))
 
-	return nil
-}
+	if err := a.store.StoreBill(ctx, input.GetBill(), input.GetLineItems()); err != nil {
+		span.RecordError(err)
 
-// FinaliseBill stores the closed bill as the workflow holds it, dropping stored line items the workflow never
-// accepted.
-func (a *Activities) FinaliseBill(ctx context.Context, input *workflowv1.FinaliseBillInput) error {
-	if err := a.store.FinaliseBill(ctx, input.GetBill(), input.GetLineItemIds()); err != nil {
-		return fmt.Errorf("finalising bill %s: %w", input.GetBill().GetId(), err)
+		if attempt >= storeBillWarnAttempts {
+			slog.WarnContext(ctx, "a finished bill still can't be stored; its workflow keeps retrying",
+				"bill_id", billID, "attempt", attempt, "error", err)
+		}
+
+		return fmt.Errorf("storing bill %s: %w", billID, err)
 	}
 
 	return nil
@@ -154,28 +155,20 @@ func (a *Activities) ChargeBill(ctx context.Context, bill *feesv1.Bill) error {
 	return nil
 }
 
-// RecordBillCharge stores the outcome of the bill's charge.
-func (a *Activities) RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error {
-	if err := a.store.RecordBillCharge(ctx, bill); err != nil {
-		return fmt.Errorf("storing charge for bill %s: %w", bill.GetId(), err)
-	}
-
-	return nil
-}
-
-// storageActivityOptions are for writes a caller is waiting on: retried briefly, then reported as unavailable.
-func storageActivityOptions() workflow.ActivityOptions {
+// conversionActivityOptions are for a conversion a caller is waiting on: retried briefly, then reported as
+// unavailable.
+func conversionActivityOptions() workflow.ActivityOptions {
 	return workflow.ActivityOptions{
-		StartToCloseTimeout: storageAttemptTimeout,
+		StartToCloseTimeout: conversionAttemptTimeout,
 		RetryPolicy: &temporal.RetryPolicy{
-			InitialInterval:    storageFirstRetry,
+			InitialInterval:    conversionFirstRetry,
 			BackoffCoefficient: retryBackoffCoefficient,
-			MaximumAttempts:    storageMaxAttempts,
+			MaximumAttempts:    conversionMaxAttempts,
 		},
 	}
 }
 
-// durableActivityOptions are for writes no caller is waiting on: retried until they succeed.
+// durableActivityOptions are for the write no caller is waiting on: retried until it succeeds.
 func durableActivityOptions() workflow.ActivityOptions {
 	return workflow.ActivityOptions{
 		StartToCloseTimeout: durableAttemptTimeout,

@@ -2,8 +2,9 @@
 
 A Fees API built on [Encore](https://encore.dev) (v2) and [Temporal](https://temporal.io). It opens one bill per customer
 per calendar month, accrues fees on it as line items, closes it at the end of the month and charges it. Each bill is one
-Temporal workflow, and Temporal is the store that decides the bill's state; Postgres keeps a copy that is never behind
-what a client has been told.
+Temporal workflow. Temporal is the only store of an open bill: it holds the bill and its line items and answers reads
+about it. Once the bill is closed and charged, the workflow writes the finished invoice to Postgres, the permanent
+record.
 
 - One contract, four transports: gRPC, gRPC-Web, Connect and REST, all from `proto/fees/v1/bill_service.proto`.
 - Multi-currency: GEL, USD and OMR (3 decimal places), with exact integer arithmetic. A bill has one currency; a fee in
@@ -44,7 +45,8 @@ brew install encoredev/tap/encore temporal
 ```
 
 Start Temporal in one terminal. It keeps its state in `.temporal/`, so bills survive a restart; the web UI is at
-<http://localhost:8233>.
+<http://localhost:8233>. The target also registers the search attributes the bill workflow sets (`CustomerId`,
+`CurrencyCode`, `BillStatus`), which listing open bills needs; a Temporal server started another way needs them too.
 
 ```bash
 make temporal
@@ -194,9 +196,9 @@ Docker. Temporal is not needed: workflow tests use Temporal's test environment, 
 | `internal/money` | conversion to and from minor units per currency, precision and sign rules, overflow-checked sums; currency conversion with half-even rounding, including ties and OMR's three decimals |
 | `internal/client/openerapi` | the ExchangeRate-API client against a fake endpoint: exact decimal rates (exponents written out), unsupported currencies, endpoint and server errors, an unreachable endpoint |
 | `internal/exchange` | the rate provider over a mocked client: caching until the endpoint's next update, vendor errors mapped to "unsupported pair" or "unavailable"; choosing the provider from config |
-| `internal/workflow` | the bill workflow: closing on the signal or the timer, fees before the month and after the close rejected, conversion of fees in another currency, repeated and reused idempotency keys (a retry needs no new rate), a failed save or conversion leaving no trace, declines and the retry window, continue-as-new; replaying recorded histories, so an unversioned change to the workflow fails; the client's use of Temporal |
-| `internal/repository` | the SQL against real Postgres: upserts replacing orphans, the total's guard, finalising, pagination and page tokens, the current bill; the schema's state rules refusing inconsistent bills, a final charge outcome never overwritten, and the append-only event log |
-| `internal/handler` | the API with mocked workflow and storage: billing months, idempotent and conflicting creates, missing-workflow fallbacks, every error mapping |
+| `internal/workflow` | the bill workflow: closing on the signal or the timer, fees before the month and after the close rejected, conversion of fees in another currency, repeated and reused idempotency keys (a retry needs no new rate), a failed conversion leaving no trace, a Close signal never lost, the paged line item Query, storing the finished bill until it succeeds, each store attempt traced, declines and the retry window; replaying recorded histories, so an unversioned change fails; the client's use of Temporal (Update-with-Start, Queries, visibility listing and its memo) |
+| `internal/repository` | the SQL against real Postgres: storing a finished bill all or nothing, idempotently, and refusing an unfinished one; pagination and page tokens; the schema's state rules refusing inconsistent bills, a final charge outcome never overwritten, and the append-only event log |
+| `internal/handler` | the API with mocked workflow and storage: billing months, idempotent and conflicting creates, reads from the workflow or Postgres and the hand-over between them, the current bill, listing running then stored bills, every error mapping |
 | `internal/server` | the transports: every REST route and its status code (201 with `Location`, 202), the `Idempotency-Key` header, the Connect protocol, request validation, error codes to HTTP statuses, REST error bodies without empty fields |
 | `internal/payment` | the fake provider's rules; choosing the provider from config |
 
@@ -212,7 +214,7 @@ compares the contract with `main`. `make help` lists every target. Before changi
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `default_close_grace_period` | `24h` | how long after the period ends the timer closes an unclosed bill, when CreateBill sets none |
-| `max_line_items` | `5000` | most line items one bill accepts; a bill is also capped at about 1.5 MB of line items, so its state fits a Temporal payload |
+| `max_line_items` | `2500` | most line items one bill accepts, so its history stays within Temporal's limit; a bill is also capped at about 1.5 MB of line items, so the invoice fits one Temporal payload when it is stored |
 | `charge_retry_window` | `2m` | how long a failing charge is retried before the bill is marked FAILED; short for demos |
 | `workflow_timeout` | `10s` | longest the API waits for a workflow before answering UNAVAILABLE |
 | `temporal.host_port`, `temporal.namespace`, `temporal.task_queue` | `localhost:7233`, `default`, `bills` | where the workflows run |
@@ -240,7 +242,7 @@ stops the worker at startup.
      ┌────────── fees service (cmd/server) ───────────┐
      │  validation → handler                           │
      │     writes: Update-with-Start, Update, Signal   │
-     │     reads:  Postgres                            │
+     │     reads:  Query / visibility, then Postgres   │
      └──────────┬─────────────────────────┬────────────┘
                 │                         │
                 ▼                         ▼
@@ -248,7 +250,7 @@ stops the worker at startup.
                 │                         ▲
                 ▼                         │
       worker (cmd/worker) ── activities ──┘
-         record bill, convert amount, record line item, finalise, charge
+         convert amount, charge, store the finished bill
                 │                    │
                 ▼                    ▼
          exchange rates      payment provider (fake)
@@ -258,24 +260,29 @@ stops the worker at startup.
 *Update* is a request to a running workflow that waits for its answer; a *validator* can reject it before anything
 happens. A *Signal* is a one-way message that doesn't wait. *Update-with-Start* starts the workflow if needed and sends
 an Update in one call. An *activity* is a step with side effects (here, Postgres and payments) that Temporal retries.
-*Continue-as-new* restarts a long-running workflow with its state carried over, so its history stays small.
+A *Query* reads a running workflow's state. *Visibility* is Temporal's index of workflows, searchable by *search
+attributes* the workflow sets.
 
-**Temporal decides, Postgres mirrors.** The workflow validates and orders every change, closes the bill and runs the
-charge. Each change is written to Postgres by an activity before the client is answered, so reads come straight from
-Postgres with no lag, and Postgres remains the record after Temporal deletes a finished workflow.
+**Temporal holds open bills, Postgres finished ones.** The workflow validates and orders every change, closes the bill
+and runs the charge, and its history is where an accepted fee is durably kept. GetBill and ListBillLineItems on an open
+bill are Queries; ListBills finds open bills through visibility. When the charge has an outcome, one activity writes
+the invoice, its line items and its lifecycle events to Postgres in one transaction, and the workflow completes. From
+then on every read comes from Postgres, which remains the record after Temporal deletes the finished workflow.
 
 **A bill's life.**
 
-1. `CreateBill` turns the billing month into a UTC period, starts the workflow with Update-with-Start and waits until
-   the bill is stored.
+1. `CreateBill` turns the billing month into a UTC period and starts the workflow with Update-with-Start, which answers
+   with the bill and whether this call created it.
 2. `AddLineItem` is an Update. Its validator rejects a closed bill, a month not yet started or a bad amount before
    anything is written. A fee in another currency is converted by an activity, so the rate is recorded in the
-   workflow's history and a replay reuses it. The Update handler then saves the item and the new total in one
-   transaction and adds it to the workflow's state.
+   workflow's history and a replay reuses it. The Update handler then adds the item to the workflow's state; it is
+   durable once the Update completes.
 3. `CloseBill` sends the Close signal. A timer at period end plus the grace period sends the same close if no signal
-   arrives; whichever comes first wins. The workflow waits for adds already in flight, freezes the line items and
-   stores the final invoice.
+   arrives; whichever comes first wins. The workflow waits for adds already in flight and freezes the line items.
 4. The workflow charges the bill. The bill stays CLOSED; `charge_status` reports the payment separately.
+5. The workflow stores the finished bill in Postgres and completes. The store retries without limit, since the bill
+   has been charged and Postgres is its lasting record; each attempt is traced, and failures past the first minute are
+   logged as warnings, so a bill that can't be stored is noticed rather than lost.
 
 **Idempotency.**
 
@@ -297,50 +304,51 @@ submitted, the rate and its publication time, so every conversion can be audited
 quote is `INVALID_LINE_ITEM`; a provider that can't be reached is `UNAVAILABLE` with `EXCHANGE_RATE_UNAVAILABLE`, and the
 fee is not added.
 
-**State in Postgres.** The workflow drives the state machine, and the schema refuses any row it could not produce: an
-open bill has no close or charge yet, a closed one has a close reason, a close time and a charge status, and a charge outcome
-(`succeeded`, `failed`) has a completion time and is never overwritten. Every transition is also appended to
-`bills_events` (`opened`, `closed`, `charge_succeeded`, `charge_failed`), with a snapshot of the bill at that moment;
-triggers refuse updates and deletes, so the log is append-only.
+**State in Postgres.** The workflow drives the state machine and stores only finished bills, and the schema refuses
+any row it could not produce: an open bill has no close or charge yet, a closed one has a close reason, a close time and a charge status, and a charge outcome
+(`succeeded`, `failed`) has a completion time and is never overwritten. Each stored bill comes with its transitions in
+`bills_events` (`opened`, `closed`, and `charge_succeeded` or `charge_failed`), each with a snapshot of the bill at
+that moment and when it happened; triggers refuse updates and deletes, so the log is append-only.
 
 **Errors.** A request that breaks a rule in the contract (an unsupported currency, a malformed `billingMonth`, a
 missing idempotency key) is rejected before any handler runs, with `INVALID_ARGUMENT` (HTTP 400) and a
 `buf.validate.Violations` detail listing every broken rule: its field, rule ID and message. Every other error has a
 Connect code and a `google.rpc.ErrorInfo` with a stable reason (`BILL_CLOSED`,
 `BILL_EXISTS`, `PERIOD_NOT_STARTED`, `IDEMPOTENCY_KEY_REUSED`, `EXCHANGE_RATE_UNAVAILABLE`, …) that clients branch on. A workflow that doesn't
-answer in time, usually because no worker is running, is `UNAVAILABLE`: a fee is never acknowledged unless it is
-stored. REST error bodies leave out empty fields; successful responses show every field, empty or not. The full table
+answer in time, usually because no worker is running, is `UNAVAILABLE`: a fee is never acknowledged unless the
+workflow has accepted it. REST error bodies leave out empty fields; successful responses show every field, empty or not. The full table
 is in [docs/architecture.md, section 8](docs/architecture.md#errors-decided).
 
 **When the workflow is gone.** Temporal deletes a finished workflow after its retention period (a day on the dev
-server). The API then answers from Postgres: a fee for that bill is `BILL_CLOSED`, closing it again succeeds, and
-CreateBill returns it rather than opening it again.
+server). A workflow completes only after its bill is stored, so the API then answers from Postgres: a fee for that
+bill is `BILL_CLOSED`, closing it again succeeds, and CreateBill returns it rather than opening it again.
 
 ## Trade-offs and known edges
 
-- **Every fee costs a Postgres transaction before it is acknowledged.** That is the price of reads that are never
-  behind. Adds to one bill are recorded one at a time, so a single bill's throughput is bounded by that round trip.
-  Adds fail with `UNAVAILABLE` while Postgres is down, by design; reads fail with `INTERNAL`; closing and charging
-  retry until Postgres is back.
-- **Orphan rows before close.** If a line item is saved but the reply to the workflow is lost and the client never
-  retries, Postgres holds an item the workflow doesn't. It can show in reads and in the running total until the bill
-  closes; closing stores the workflow's total and deletes every item the workflow doesn't have, so the invoice always
-  matches the workflow. A late write after the close is refused.
+- **ListBills lags a little for open bills.** Visibility is eventually consistent: a bill created a moment ago may
+  not be listed yet, and one stored a moment ago may be listed twice, once as running and once from Postgres. GetBill
+  and `bills:current` ask the workflow directly and are always current.
+- **Reading an open bill needs a worker**, since a worker answers Queries. Without one, GetBill on an open bill is
+  `UNAVAILABLE`, as adding a fee is. Postgres being down affects only reads of finished bills and the store at close,
+  which retries until it is back.
 - **One bill per customer per month, in one currency.** A customer charged in two currencies would need two
   customer IDs. `bills:current` returns the bill accepting fees now, including last month's bill during its grace
   period, and picks the newer month when both do.
 - **A converted fee uses the day's published rate**, not a rate at the moment of the transaction, and the free
   endpoint is rate-limited and offers no SLA. A real deployment would use a paid feed, or rates the bank sets.
-- **A bill's line items are capped** by count (`max_line_items`) and by size (about 1.5 MB), so its state stays
-  within Temporal's payload limit when the workflow continues as new.
+- **A bill's line items are capped** by count (`max_line_items`, 2,500) and by size (about 1.5 MB). A bill runs as one
+  workflow without continue-as-new, so the count keeps its history under Temporal's 51,200-event limit (an add costs
+  about 7 events, 13 with a conversion), and the size keeps the invoice within one 2 MB payload when it is stored.
 - **Workflow changes must replay old histories.** Bills run for a month, so a change that makes the workflow decide
   differently goes behind `workflow.GetVersion`. A replay test runs recorded histories through the current code and
   fails if a change isn't versioned.
+- **Temporal is traced through Encore.** The API's and the worker's Temporal clients record spans for workflows,
+  Updates, Queries, signals and activities through Encore's tracer, so a request's trace continues into the worker, and
+  the SDK's metrics go to Encore's meter. Alerting on them (on failed `StoreBill` attempts, say) is the deployment's to
+  set up.
 - **A charge still failing when its retry window ends is marked FAILED**, though with a real provider the last
   attempt might have gone through. FAILED is final here: reconciling with the provider, retrying later and skipping
   zero-total bills are left to a real integration.
-- **A steady stream of adds to one bill can hold off continue-as-new**, because the workflow waits for adds in
-  flight first. See [docs/architecture.md, section 6](docs/architecture.md#6-workflow-durability-decided).
 - **REST status codes are set by a small middleware.** Vanguard maps the gRPC contract and answers every success with
   200; the middleware turns a create that created something into 201 with `Location` and a close into 202. gRPC and
   Connect clients see their protocols' own success codes.

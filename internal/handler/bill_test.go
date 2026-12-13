@@ -20,10 +20,12 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	storagev1 "github.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1"
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
 	"github.com/majidmvulle/fees-exercise/internal/handler"
 	"github.com/majidmvulle/fees-exercise/internal/money"
+	"github.com/majidmvulle/fees-exercise/internal/pagetoken"
 	"github.com/majidmvulle/fees-exercise/internal/repository"
 	"github.com/majidmvulle/fees-exercise/internal/server"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
@@ -54,6 +56,15 @@ type handlerTest struct {
 	store     *MockBillStore
 }
 
+// currentBillCase is a GetCurrentBill scenario: the time, what the workflows answer, and the bill expected, nil for
+// NOT_FOUND.
+type currentBillCase struct {
+	name   string
+	now    time.Time
+	expect func(ht *handlerTest)
+	want   *feesv1.Bill
+}
+
 func TestCreateBill_StartsTheWorkflowWithTheDefaultsApplied(t *testing.T) {
 	t.Parallel()
 
@@ -80,12 +91,14 @@ func TestCreateBill_OverRESTIsCreatedOnlyWhenItCreates(t *testing.T) {
 	ht := newHandlerTest(t)
 	created := openBill(t)
 
+	// An open bill is held only by its workflow, which tells the first Initialise apart from a repeat.
+	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound).Times(2)
 	gomock.InOrder(
-		ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound),
-		ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(created, nil),
+		ht.workflows.EXPECT().Initialise(gomock.Any(), gomock.Any()).
+			Return(&workflowv1.InitialiseResult{Bill: created, Created: true}, nil),
+		ht.workflows.EXPECT().Initialise(gomock.Any(), gomock.Any()).
+			Return(&workflowv1.InitialiseResult{Bill: created, Created: false}, nil),
 	)
-	ht.workflows.EXPECT().Initialise(gomock.Any(), gomock.Any()).
-		Return(&workflowv1.InitialiseResult{Bill: created, Created: true}, nil)
 
 	mux, err := server.NewMux(ht.handler)
 	if err != nil {
@@ -219,10 +232,29 @@ func TestCreateBill_RejectsAMonthWhoseGracePeriodIsOver(t *testing.T) {
 		t.Parallel()
 
 		ht := newHandlerTest(t)
-		ht.store.EXPECT().GetBill(gomock.Any(), november).Return(nil, repository.ErrNotFound)
+		ht.store.EXPECT().GetBill(gomock.Any(), november).Return(nil, repository.ErrNotFound).AnyTimes()
+		ht.workflows.EXPECT().Bill(gomock.Any(), november).Return(nil, notRunning())
 
 		_, err := ht.handler.CreateBill(t.Context(), proto.CloneOf(request))
 		assertError(t, err, connect.CodeInvalidArgument, handler.ReasonInvalidPeriod)
+	})
+
+	t.Run("repeat for a bill its workflow is still charging", func(t *testing.T) {
+		t.Parallel()
+
+		charging := closedBill(t)
+		charging.Id = november
+
+		ht := newHandlerTest(t)
+		ht.store.EXPECT().GetBill(gomock.Any(), november).Return(nil, repository.ErrNotFound).Times(2)
+		ht.workflows.EXPECT().Bill(gomock.Any(), november).Return(charging, nil)
+
+		response, err := ht.handler.CreateBill(t.Context(), proto.CloneOf(request))
+		if err != nil {
+			t.Fatalf("CreateBill: %v", err)
+		}
+
+		assertProtoEqual(t, charging, response.GetBill())
 	})
 
 	t.Run("repeat for a bill that exists", func(t *testing.T) {
@@ -252,6 +284,23 @@ func TestCreateBill_ARaceWithAnotherCreateIsResolvedByTheWorkflow(t *testing.T) 
 		Return(&workflowv1.InitialiseResult{Bill: other, Created: false}, nil)
 
 	_, err := ht.handler.CreateBill(t.Context(), createRequest(durationpb.New(24*time.Hour)))
+	assertError(t, err, connect.CodeAlreadyExists, handler.ReasonBillExists)
+}
+
+func TestCreateBill_AWorkflowStartedWithAnotherCurrencyIsAlreadyExists(t *testing.T) {
+	t.Parallel()
+
+	// Two creates for the same month raced: the other one's start won, with GEL, but this one's Initialise reached
+	// the workflow first, so it is the one told created.
+	ht := newHandlerTest(t)
+	inGEL := openBill(t)
+	inGEL.CurrencyCode = "GEL"
+
+	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
+	ht.workflows.EXPECT().Initialise(gomock.Any(), gomock.Any()).
+		Return(&workflowv1.InitialiseResult{Bill: inGEL, Created: true}, nil)
+
+	_, err := ht.handler.CreateBill(t.Context(), createRequest(nil))
 	assertError(t, err, connect.CodeAlreadyExists, handler.ReasonBillExists)
 }
 
@@ -307,7 +356,6 @@ func TestAddLineItem_MapsWorkflowErrors(t *testing.T) {
 		wantCode   connect.Code
 		wantReason string
 	}{
-		{rejection(workflow.ErrorTypeBillNotReady), connect.CodeUnavailable, handler.ReasonBillNotReady},
 		{rejection(workflow.ErrorTypeBillClosed), connect.CodeFailedPrecondition, handler.ReasonBillClosed},
 		{rejection(workflow.ErrorTypePeriodNotStarted), connect.CodeFailedPrecondition, handler.ReasonPeriodNotStarted},
 		{rejection(workflow.ErrorTypeInvalidLineItem), connect.CodeInvalidArgument, handler.ReasonInvalidLineItem},
@@ -316,10 +364,6 @@ func TestAddLineItem_MapsWorkflowErrors(t *testing.T) {
 			handler.ReasonIdempotencyKeyReused,
 		},
 		{rejection(workflow.ErrorTypeTooManyLineItems), connect.CodeResourceExhausted, handler.ReasonTooManyLineItems},
-		{
-			rejection(workflow.ErrorTypeStorageUnavailable), connect.CodeUnavailable,
-			handler.ReasonStorageUnavailable,
-		},
 		{
 			rejection(workflow.ErrorTypeExchangeRateUnavailable), connect.CodeUnavailable,
 			handler.ReasonExchangeRateUnavailable,
@@ -356,7 +400,6 @@ func TestAddLineItem_ExplainsAWorkflowThatIsNotRunning(t *testing.T) {
 	}{
 		{"closed bill", closedBill(t), nil, connect.CodeFailedPrecondition, handler.ReasonBillClosed},
 		{"no such bill", nil, repository.ErrNotFound, connect.CodeNotFound, handler.ReasonBillNotFound},
-		{"open bill without a workflow", openBill(t), nil, connect.CodeInternal, ""},
 	}
 
 	for _, tt := range tests {
@@ -407,72 +450,334 @@ func TestCloseBill_OfAMissingBillIsNotFound(t *testing.T) {
 	assertError(t, err, connect.CodeNotFound, handler.ReasonBillNotFound)
 }
 
-func TestReads_ComeFromTheStore(t *testing.T) {
+func TestGetBill_ReadsWhereTheBillIs(t *testing.T) {
 	t.Parallel()
 
-	ht := newHandlerTest(t)
-	bill := openBill(t)
-	ctx := t.Context()
+	stored, running := closedBill(t), openBill(t)
 
-	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(bill, nil)
-	ht.store.EXPECT().GetCurrentBill(gomock.Any(), customerID, now).Return(bill, nil)
-	ht.store.EXPECT().ListBills(gomock.Any(), gomock.Any()).
-		Return(&feesv1.ListBillsResponse{Bills: []*feesv1.Bill{bill}}, nil)
-	ht.store.EXPECT().ListBillLineItems(gomock.Any(), gomock.Any()).Return(&feesv1.ListBillLineItemsResponse{}, nil)
-
-	got, err := ht.handler.GetBill(ctx, &feesv1.GetBillRequest{BillId: billID})
-	if err != nil || !proto.Equal(got.GetBill(), bill) {
-		t.Errorf("GetBill = %v, %v", got, err)
+	tests := []struct {
+		name   string
+		expect func(ht *handlerTest)
+		want   *feesv1.Bill
+	}{
+		{
+			name:   "finished bill, from Postgres",
+			expect: func(ht *handlerTest) { ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(stored, nil) },
+			want:   stored,
+		},
+		{
+			name: "open bill, from its workflow",
+			expect: func(ht *handlerTest) {
+				ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
+				ht.workflows.EXPECT().Bill(gomock.Any(), billID).Return(running, nil)
+			},
+			want: running,
+		},
+		{
+			name: "bill stored while it was looked for",
+			expect: func(ht *handlerTest) {
+				gomock.InOrder(
+					ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound),
+					ht.workflows.EXPECT().Bill(gomock.Any(), billID).Return(nil, notRunning()),
+					ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(stored, nil),
+				)
+			},
+			want: stored,
+		},
 	}
 
-	currentRequest := &feesv1.GetCurrentBillRequest{CustomerId: customerID}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	current, err := ht.handler.GetCurrentBill(ctx, currentRequest)
-	if err != nil || !proto.Equal(current.GetBill(), bill) {
-		t.Errorf("GetCurrentBill = %v, %v", current, err)
-	}
+			ht := newHandlerTest(t)
+			tt.expect(ht)
 
-	if list, err := ht.handler.ListBills(ctx, &feesv1.ListBillsRequest{}); err != nil || len(list.GetBills()) != 1 {
-		t.Errorf("ListBills = %v, %v", list, err)
-	}
+			got, err := ht.handler.GetBill(t.Context(), &feesv1.GetBillRequest{BillId: billID})
+			if err != nil {
+				t.Fatalf("GetBill: %v", err)
+			}
 
-	if _, err := ht.handler.ListBillLineItems(ctx, &feesv1.ListBillLineItemsRequest{BillId: billID}); err != nil {
-		t.Errorf("ListBillLineItems: %v", err)
+			assertProtoEqual(t, tt.want, got.GetBill())
+		})
 	}
 }
 
-func TestReads_MapStoreErrors(t *testing.T) {
+func TestGetBill_MapsErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		workflowErr error
+		wantCode    connect.Code
+		wantReason  string
+	}{
+		{"in neither place", notRunning(), connect.CodeNotFound, handler.ReasonBillNotFound},
+		{
+			"workflow does not answer", fmt.Errorf("%w: no worker", workflow.ErrUnavailable), connect.CodeUnavailable,
+			handler.ReasonWorkflowUnavailable,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ht := newHandlerTest(t)
+			ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound).AnyTimes()
+			ht.workflows.EXPECT().Bill(gomock.Any(), billID).Return(nil, tt.workflowErr)
+
+			_, err := ht.handler.GetBill(t.Context(), &feesv1.GetBillRequest{BillId: billID})
+			assertError(t, err, tt.wantCode, tt.wantReason)
+		})
+	}
+
+	t.Run("Postgres fails", func(t *testing.T) {
+		t.Parallel()
+
+		ht := newHandlerTest(t)
+		ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, errors.New("connection reset"))
+
+		_, err := ht.handler.GetBill(t.Context(), &feesv1.GetBillRequest{BillId: billID})
+		assertError(t, err, connect.CodeInternal, "")
+
+		var connectErr *connect.Error
+		if errors.As(err, &connectErr) && connectErr.Message() != "internal error" {
+			t.Errorf("internal error message = %q, want it to reveal nothing", connectErr.Message())
+		}
+	})
+}
+
+func TestGetCurrentBill_AsksTheWorkflowsOfMonthsThatCanAcceptFees(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range currentBillCases(t) {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ht := newHandlerTestAt(t, tt.now)
+			tt.expect(ht)
+
+			got, err := ht.handler.GetCurrentBill(t.Context(), &feesv1.GetCurrentBillRequest{CustomerId: customerID})
+			if tt.want == nil {
+				assertError(t, err, connect.CodeNotFound, handler.ReasonBillNotFound)
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("GetCurrentBill: %v", err)
+			}
+
+			assertProtoEqual(t, tt.want, got.GetBill())
+		})
+	}
+}
+
+func currentBillCases(t *testing.T) []currentBillCase {
+	t.Helper()
+
+	november := openBill(t)
+	november.Id = workflow.BillID(customerID, date(2026, 11))
+	november.PeriodStartAt = timestamppb.New(date(2026, 11))
+	november.PeriodEndAt = timestamppb.New(date(2026, 12))
+
+	return []currentBillCase{
+		{
+			name: "this month's bill",
+			now:  now,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Bill(gomock.Any(), billID).Return(openBill(t), nil)
+			},
+			want: openBill(t),
+		},
+		{
+			name: "last month's bill in its grace period",
+			now:  date(2026, 12).Add(12 * time.Hour),
+			expect: func(ht *handlerTest) {
+				gomock.InOrder(
+					ht.workflows.EXPECT().Bill(gomock.Any(), billID).Return(nil, notRunning()),
+					ht.workflows.EXPECT().Bill(gomock.Any(), november.GetId()).Return(november, nil),
+				)
+			},
+			want: november,
+		},
+		{
+			// now is 2026-12-13: November's longest possible grace period ended on 2026-12-08, so it isn't asked.
+			name: "no bill",
+			now:  now,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Bill(gomock.Any(), billID).Return(nil, notRunning())
+			},
+		},
+		{
+			name: "this month's bill is closing",
+			now:  now,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Bill(gomock.Any(), billID).Return(closedBill(t), nil)
+			},
+		},
+	}
+}
+
+// listRequest is a ListBills request for one customer, two bills a page.
+func listRequest() *feesv1.ListBillsRequest {
+	return &feesv1.ListBillsRequest{CustomerId: customerID, PageSize: 2}
+}
+
+func TestListBills_FillsAShortPageOfRunningBillsWithStoredOnes(t *testing.T) {
 	t.Parallel()
 
 	ht := newHandlerTest(t)
-	ctx := t.Context()
+	ht.workflows.EXPECT().ListRunningBills(gomock.Any(), protoEq(listRequest()), nil, int32(2)).
+		Return([]*feesv1.Bill{openBill(t)}, nil, nil)
+	ht.store.EXPECT().ListBills(gomock.Any(), protoEq(&feesv1.ListBillsRequest{CustomerId: customerID, PageSize: 1})).
+		Return(&feesv1.ListBillsResponse{Bills: []*feesv1.Bill{closedBill(t)}, NextPageToken: "stored-2"}, nil)
 
-	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
-	ht.store.EXPECT().GetCurrentBill(gomock.Any(), customerID, now).Return(nil, repository.ErrNotFound)
-	ht.store.EXPECT().ListBills(gomock.Any(), gomock.Any()).Return(nil, repository.ErrInvalidPageToken)
-	ht.store.EXPECT().ListBillLineItems(gomock.Any(), gomock.Any()).Return(nil, errors.New("connection reset"))
+	got, err := ht.handler.ListBills(t.Context(), listRequest())
+	if err != nil {
+		t.Fatalf("ListBills: %v", err)
+	}
 
-	_, err := ht.handler.GetBill(ctx, &feesv1.GetBillRequest{BillId: billID})
-	assertError(t, err, connect.CodeNotFound, handler.ReasonBillNotFound)
+	if len(got.GetBills()) != 2 || got.GetNextPageToken() != "stored-2" {
+		t.Errorf("ListBills = %v, want the running bill, the stored one and the store's next token", got)
+	}
+}
 
-	currentRequest := &feesv1.GetCurrentBillRequest{CustomerId: customerID}
+func TestListBills_ContinuesThroughTheRunningBills(t *testing.T) {
+	t.Parallel()
 
-	_, err = ht.handler.GetCurrentBill(ctx, currentRequest)
-	assertError(t, err, connect.CodeNotFound, handler.ReasonBillNotFound)
+	ht := newHandlerTest(t)
+	gomock.InOrder(
+		ht.workflows.EXPECT().ListRunningBills(gomock.Any(), gomock.Any(), nil, int32(2)).
+			Return([]*feesv1.Bill{openBill(t), openBill(t)}, []byte("visibility-2"), nil),
+		ht.workflows.EXPECT().ListRunningBills(gomock.Any(), gomock.Any(), []byte("visibility-2"), int32(2)).
+			Return(nil, nil, nil),
+	)
+	ht.store.EXPECT().ListBills(gomock.Any(), gomock.Any()).Return(&feesv1.ListBillsResponse{}, nil)
 
-	_, err = ht.handler.ListBills(ctx, &feesv1.ListBillsRequest{PageToken: "stale"})
+	got, err := ht.handler.ListBills(t.Context(), listRequest())
+	if err != nil {
+		t.Fatalf("ListBills: %v", err)
+	}
+
+	continued := listRequest()
+	continued.PageToken = got.GetNextPageToken()
+
+	if _, err := ht.handler.ListBills(t.Context(), continued); err != nil {
+		t.Errorf("ListBills with the running token: %v", err)
+	}
+}
+
+func TestListBills_MovesFromAFullLastPageOfRunningBillsToTheStoredOnes(t *testing.T) {
+	t.Parallel()
+
+	ht := newHandlerTest(t)
+	ht.workflows.EXPECT().ListRunningBills(gomock.Any(), gomock.Any(), nil, int32(2)).
+		Return([]*feesv1.Bill{openBill(t), openBill(t)}, nil, nil)
+
+	got, err := ht.handler.ListBills(t.Context(), listRequest())
+	if err != nil {
+		t.Fatalf("ListBills: %v", err)
+	}
+
+	storedStart := pagetoken.Encode(&storagev1.PageToken{FilterDigest: pagetoken.ForBills(listRequest()), Stored: true})
+	if got.GetNextPageToken() != storedStart {
+		t.Fatalf("next_page_token = %q, want the start of the stored bills", got.GetNextPageToken())
+	}
+
+	continued := listRequest()
+	continued.PageToken = storedStart
+
+	ht.store.EXPECT().ListBills(gomock.Any(), protoEq(continued)).
+		Return(&feesv1.ListBillsResponse{Bills: []*feesv1.Bill{closedBill(t)}}, nil)
+
+	if page, err := ht.handler.ListBills(t.Context(), continued); err != nil || len(page.GetBills()) != 1 {
+		t.Errorf("ListBills of the stored bills = %v, %v", page, err)
+	}
+}
+
+func TestListBills_OpenBillsAreOnlyRunning(t *testing.T) {
+	t.Parallel()
+
+	ht := newHandlerTest(t)
+	ht.workflows.EXPECT().ListRunningBills(gomock.Any(), gomock.Any(), nil, int32(50)).
+		Return([]*feesv1.Bill{openBill(t)}, nil, nil)
+
+	open := &feesv1.ListBillsRequest{Status: feesv1.BillStatus_BILL_STATUS_OPEN}
+	if got, err := ht.handler.ListBills(t.Context(), open); err != nil || got.GetNextPageToken() != "" {
+		t.Errorf("ListBills of open bills = %v, %v; want one page and no store call", got, err)
+	}
+}
+
+func TestListBills_RejectsABadPageToken(t *testing.T) {
+	t.Parallel()
+
+	_, err := newHandlerTest(t).handler.ListBills(t.Context(), &feesv1.ListBillsRequest{PageToken: "stale"})
 	assertError(t, err, connect.CodeInvalidArgument, handler.ReasonInvalidPageToken)
+}
 
-	_, err = ht.handler.ListBillLineItems(ctx, &feesv1.ListBillLineItemsRequest{BillId: billID})
-	assertError(t, err, connect.CodeInternal, "")
+func TestListBillLineItems_ReadsWhereTheBillIs(t *testing.T) {
+	t.Parallel()
 
-	var connectErr *connect.Error
-	if errors.As(err, &connectErr) && connectErr.Message() != "internal error" {
-		t.Errorf("internal error message = %q, want it to reveal nothing", connectErr.Message())
+	request := &feesv1.ListBillLineItemsRequest{BillId: billID}
+	page := &feesv1.ListBillLineItemsResponse{LineItems: []*feesv1.LineItem{{IdempotencyKey: "fee-1"}}}
+
+	tests := []struct {
+		name   string
+		expect func(ht *handlerTest)
+	}{
+		{
+			name: "finished bill, from Postgres",
+			expect: func(ht *handlerTest) {
+				ht.store.EXPECT().ListBillLineItems(gomock.Any(), protoEq(request)).Return(page, nil)
+			},
+		},
+		{
+			name: "open bill, from its workflow",
+			expect: func(ht *handlerTest) {
+				ht.store.EXPECT().ListBillLineItems(gomock.Any(), gomock.Any()).Return(nil, repository.ErrNotFound)
+				ht.workflows.EXPECT().ListLineItems(gomock.Any(), protoEq(request), int32(50)).Return(page, nil)
+			},
+		},
+		{
+			name: "bill stored while it was looked for",
+			expect: func(ht *handlerTest) {
+				gomock.InOrder(
+					ht.store.EXPECT().ListBillLineItems(gomock.Any(), gomock.Any()).Return(nil, repository.ErrNotFound),
+					ht.workflows.EXPECT().ListLineItems(gomock.Any(), gomock.Any(), gomock.Any()).
+						Return(nil, notRunning()),
+					ht.store.EXPECT().ListBillLineItems(gomock.Any(), gomock.Any()).Return(page, nil),
+				)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ht := newHandlerTest(t)
+			tt.expect(ht)
+
+			got, err := ht.handler.ListBillLineItems(t.Context(), request)
+			if err != nil {
+				t.Fatalf("ListBillLineItems: %v", err)
+			}
+
+			assertProtoEqual(t, page, got)
+		})
 	}
 }
 
 func newHandlerTest(t *testing.T) *handlerTest {
+	t.Helper()
+
+	return newHandlerTestAt(t, now)
+}
+
+// newHandlerTestAt returns a handlerTest whose clock reads at.
+func newHandlerTestAt(t *testing.T, at time.Time) *handlerTest {
 	t.Helper()
 
 	ctrl := gomock.NewController(t)
@@ -481,7 +786,7 @@ func newHandlerTest(t *testing.T) *handlerTest {
 
 	return &handlerTest{
 		handler: handler.NewBillHandler(workflows, store, func() handler.Settings { return settings },
-			func() time.Time { return now }),
+			func() time.Time { return at }),
 		workflows: workflows,
 		store:     store,
 	}

@@ -12,7 +12,6 @@ package handler_test
 import (
 	context "context"
 	reflect "reflect"
-	time "time"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
@@ -58,6 +57,21 @@ func (mr *MockBillWorkflowsMockRecorder) AddLineItem(ctx, request any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddLineItem", reflect.TypeOf((*MockBillWorkflows)(nil).AddLineItem), ctx, request)
 }
 
+// Bill mocks base method.
+func (m *MockBillWorkflows) Bill(ctx context.Context, billID string) (*feesv1.Bill, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Bill", ctx, billID)
+	ret0, _ := ret[0].(*feesv1.Bill)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Bill indicates an expected call of Bill.
+func (mr *MockBillWorkflowsMockRecorder) Bill(ctx, billID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Bill", reflect.TypeOf((*MockBillWorkflows)(nil).Bill), ctx, billID)
+}
+
 // Close mocks base method.
 func (m *MockBillWorkflows) Close(ctx context.Context, billID string) error {
 	m.ctrl.T.Helper()
@@ -85,6 +99,37 @@ func (m *MockBillWorkflows) Initialise(ctx context.Context, input *workflowv1.Bi
 func (mr *MockBillWorkflowsMockRecorder) Initialise(ctx, input any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Initialise", reflect.TypeOf((*MockBillWorkflows)(nil).Initialise), ctx, input)
+}
+
+// ListLineItems mocks base method.
+func (m *MockBillWorkflows) ListLineItems(ctx context.Context, request *feesv1.ListBillLineItemsRequest, pageSize int32) (*feesv1.ListBillLineItemsResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListLineItems", ctx, request, pageSize)
+	ret0, _ := ret[0].(*feesv1.ListBillLineItemsResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListLineItems indicates an expected call of ListLineItems.
+func (mr *MockBillWorkflowsMockRecorder) ListLineItems(ctx, request, pageSize any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListLineItems", reflect.TypeOf((*MockBillWorkflows)(nil).ListLineItems), ctx, request, pageSize)
+}
+
+// ListRunningBills mocks base method.
+func (m *MockBillWorkflows) ListRunningBills(ctx context.Context, request *feesv1.ListBillsRequest, pageToken []byte, pageSize int32) ([]*feesv1.Bill, []byte, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListRunningBills", ctx, request, pageToken, pageSize)
+	ret0, _ := ret[0].([]*feesv1.Bill)
+	ret1, _ := ret[1].([]byte)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ListRunningBills indicates an expected call of ListRunningBills.
+func (mr *MockBillWorkflowsMockRecorder) ListRunningBills(ctx, request, pageToken, pageSize any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListRunningBills", reflect.TypeOf((*MockBillWorkflows)(nil).ListRunningBills), ctx, request, pageToken, pageSize)
 }
 
 // MockBillStore is a mock of billStore interface.
@@ -124,21 +169,6 @@ func (m *MockBillStore) GetBill(ctx context.Context, billID string) (*feesv1.Bil
 func (mr *MockBillStoreMockRecorder) GetBill(ctx, billID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBill", reflect.TypeOf((*MockBillStore)(nil).GetBill), ctx, billID)
-}
-
-// GetCurrentBill mocks base method.
-func (m *MockBillStore) GetCurrentBill(ctx context.Context, customerID string, now time.Time) (*feesv1.Bill, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetCurrentBill", ctx, customerID, now)
-	ret0, _ := ret[0].(*feesv1.Bill)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetCurrentBill indicates an expected call of GetCurrentBill.
-func (mr *MockBillStoreMockRecorder) GetCurrentBill(ctx, customerID, now any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCurrentBill", reflect.TypeOf((*MockBillStore)(nil).GetCurrentBill), ctx, customerID, now)
 }
 
 // ListBillLineItems mocks base method.
