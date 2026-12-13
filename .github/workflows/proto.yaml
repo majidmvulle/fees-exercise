@@ -1,7 +1,9 @@
 name: Protobuf contract checks (lint, breaking changes, generated code)
 on:
   # Every pull request, including ones stacked on another feature branch.
+  # labeled and unlabeled re-run the checks when the breaking-change label changes.
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches:
       - main
@@ -29,7 +31,11 @@ jobs:
         run: make proto-lint
 
       - name: Check for breaking changes against main
-        if: github.event_name == 'pull_request'
+        # A deliberate contract break is labelled breaking-change on its pull request, which skips
+        # this step; the label is the reviewer's record that the break was intended.
+        if: >-
+          github.event_name == 'pull_request' &&
+          !contains(github.event.pull_request.labels.*.name, 'breaking-change')
         run: |
           # The first PR that adds protos has nothing on main to compare against.
           if git ls-remote --exit-code origin main >/dev/null && \
