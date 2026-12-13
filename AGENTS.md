@@ -28,7 +28,8 @@ intend to push; it must pass.
 - `cmd/server`: the Encore service serving gRPC, Connect and REST. `cmd/worker`: the Temporal worker.
 - `internal/handler`: RPC handlers. `internal/workflow`: the bill workflow, activities and Temporal client.
 - `internal/repository`: Postgres access; migrations in `internal/repository/migrations`.
-- `internal/money`: exact money arithmetic. `internal/payment`: the fake payment provider.
+- `internal/money`: exact money arithmetic and conversion. `internal/exchange`: exchange rates.
+  `internal/payment`: the fake payment provider.
 - `internal/config`, `internal/server`: configuration and transport wiring.
 
 ## Conventions
@@ -43,7 +44,7 @@ intend to push; it must pass.
 **Contract**
 - Changes to `proto/fees/v1` must pass `make proto-breaking`. Add fields; don't renumber, rename or retype them.
 - Validation lives in protovalidate annotations where it can. Adding a currency means its entry in
-  `internal/money` plus the three `in` lists in the protos.
+  `internal/money` plus the two `in` lists in `bill_service.proto`.
 - Errors carry a `google.rpc.ErrorInfo` detail whose reason is part of the contract (`internal/handler/errors.go`).
   Add a reason there rather than putting meaning in messages; clients branch on reasons, never on messages.
 

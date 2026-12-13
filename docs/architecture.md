@@ -5,7 +5,7 @@ and are built as described.
 
 ## 1. Problem
 
-A Fees API that opens one bill per customer per billing period, accrues line items progressively, closes the bill at
+A Fees API that opens one bill per customer per calendar month, accrues line items progressively, closes the bill at
 period end, and exposes the final invoice (total and line items). Temporal is the first-class store of bill state; one
 bill is one workflow.
 
@@ -27,7 +27,8 @@ Requirements from the exercise brief:
 | Platform | Encore **v2** (`sdk.encore.dev/v2`) | Current Encore release. Native gRPC spec and declared `workers` for the Temporal worker. The brief links v1 docs; the README explains the choice. |
 | Contract | Protobuf + buf + protovalidate | One contract for every transport; requests are validated at the edge. |
 | Transport | connect-go **v2** | One server answers gRPC, gRPC-Web and Connect. v2 because Vanguard, health, reflection and validation all moved to it. |
-| REST | Vanguard v0.6, driven by `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. Successful REST calls always return 200 (no per-route 201/202). |
+| REST | Vanguard v0.6, driven by `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. Vanguard answers every success with 200; a small middleware gives a create that created something 201 with `Location`, and a close 202 (section 8). |
+| Exchange rates | ExchangeRate-API's free open endpoint | No key, daily rates, attribution required. Fetched in an activity, so each rate is recorded in workflow history (section 4). |
 | Workflows | Temporal Go SDK, `temporal server start-dev` | Temporalite is archived; the CLI dev server replaces it. |
 | Database | Encore-managed Postgres | Mirror of bill state, written before each acknowledgement. See section 7. |
 
@@ -64,11 +65,13 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   handler run, then returns the created line item or a rejection:
   - closed bill: `FAILED_PRECONDITION`, the correct gRPC code; over REST that is HTTP 400 under the standard
     Connect/Google mapping, not 409;
-  - currency mismatch or sub-minor precision: `INVALID_ARGUMENT` (HTTP 400);
+  - a month not yet started: `FAILED_PRECONDITION` (`PERIOD_NOT_STARTED`, HTTP 400);
+  - a currency with no rate, or sub-minor precision: `INVALID_ARGUMENT` (HTTP 400);
+  - no exchange rate to be had for a fee in another currency: `UNAVAILABLE` (`EXCHANGE_RATE_UNAVAILABLE`, HTTP 503);
   - no worker available, or Postgres unreachable, before the deadline: `UNAVAILABLE` (HTTP 503), never a false
     success. The client retries with the same idempotency key.
 - **Closing is a Temporal Signal: asynchronous.** The brief asks for signals ("signalling that the end of the month has
-  been reached"). The API returns as soon as the signal is delivered (HTTP 200 over REST) and the invoice is read with GetBill. Charging is asynchronous anyway, so
+  been reached"). The API returns as soon as the signal is delivered (HTTP 202 over REST) and the invoice is read with GetBill. Charging is asynchronous anyway, so
   clients already read the bill to see `charge_status`.
 - **Backstop timer.** A durable timer at `period_end + grace` closes the bill if no signal arrives, for example when the
   scheduler that should send it has failed. Close is idempotent: the first trigger wins and later ones are no-ops.
@@ -82,12 +85,30 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
 
 ## 4. Money and currency (Decided)
 
-- **One currency per bill:** GEL (2 minor digits, tetri), USD (2, cents) or OMR (3, baisa). Fixed at creation. No FX
-  anywhere. OMR is included deliberately: a 3-digit currency proves the precision rules are per currency, not a
-  hard-coded "cents".
+- **One currency per bill, fees in any supported currency:** GEL (2 minor digits, tetri), USD (2, cents) or OMR (3,
+  baisa). The bill's currency is fixed at creation, so its total is one sum in one currency and the charge is one
+  payment. A fee in another supported currency is converted into the bill's when it is added. OMR is included
+  deliberately: a 3-digit currency proves the precision rules are per currency, not a hard-coded "cents".
+  - Considered and rejected: a total per currency (the charge would need several payments and the invoice several
+    totals), and converting at close (the line items would show no bill-currency amount until then, and one rate would
+    apply to a month of fees).
 - **Wire type:** `google.type.Money` (`currency_code`, `units`, `nanos`). It's standard, interoperable and readable as
-  JSON. protovalidate restricts the bill's `currency_code` to the supported set; a line item amount in any other
-  currency is rejected by the workflow, which compares it with the bill's.
+  JSON. protovalidate restricts every `currency_code` to the supported set.
+- **Conversion:**
+  - The workflow asks a `ConvertAmount` activity for the rate and the converted amount. Rates are fetched there, not
+    in workflow code, so each is recorded in history and a replay reuses it. A fee in the bill's own currency skips
+    the activity.
+  - Rates come from ExchangeRate-API's free open endpoint (`open.er-api.com`): no key, one publication a day, and its
+    terms require attribution, which the README and config give. The worker keeps each base currency's rates until
+    the endpoint's next publication, as the endpoint asks.
+  - Rates stay decimal text and are computed as `big.Rat`, never floats. The converted amount is rounded half-to-even
+    to the bill currency's minor unit, once per line item, so the bill's total is the exact sum of its line items.
+  - The line item stores `original_amount`, `exchange_rate` and `exchange_rate_at` beside the converted `amount`, so
+    every conversion can be audited and an invoice shows what was submitted.
+  - A retried add with a known idempotency key returns the original line item before any rate is fetched, so a retry
+    never converts twice or at a different rate.
+  - A currency the endpoint doesn't quote is `INVALID_LINE_ITEM` and not retried; an unreachable endpoint is retried
+    briefly, then the add fails with `EXCHANGE_RATE_UNAVAILABLE` and nothing is stored.
 - **Precision:** an amount that is not a whole number of minor units is rejected with `INVALID_ARGUMENT`.
   - USD 0.005 and OMR 1.2345 are rejected; OMR 1.234 is accepted and stored as 1234 baisa.
   - Rounding is the caller's business decision, and our totals stay exact.
@@ -99,18 +120,19 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - Arbitrary precision is unnecessary: `int64` minor units hold about 92 quadrillion.
 - Summation uses an overflow-checked add; overflow fails the Update instead of wrapping.
 - Line item amounts must be positive. Credits and adjustments are a later extension.
-- Each currency's minor-unit exponent lives in one table. Adding a currency is one entry there plus the three
+- Each currency's minor-unit exponent lives in one table. Adding a currency is one entry there plus the two
   protovalidate `in` lists in `bill_service.proto`; a test fails if they disagree.
 - The conversion between `google.type.Money` and minor units also rejects mixed signs between `units` and `nanos`, as
   the type's contract requires.
 
 ## 5. Identity and idempotency (Decided)
 
-- **Bill ID = UUIDv5 of `(customer_id, currency_code, period_start)`** under a fixed namespace UUID. The currency is
-  part of it because a customer can hold bills in several currencies for the same period.
+- **Bill ID = UUIDv5 of `(customer_id, period_start)`** under a fixed namespace UUID, where `period_start` is 00:00
+  UTC on the first day of the billing month. A customer has one bill per month; its currency is chosen by the first
+  CreateBill.
   - Compact: a bill URL doesn't spell out the customer. It hides nothing, though: customer-scoped routes carry the
     customer ID, it is in every workflow input, and anyone with the code can derive an ID (section 9).
-  - Deterministic: the same customer, currency and period always produce the same ID, so the API reaches the workflow without a
+  - Deterministic: the same customer and month always produce the same ID, so the API reaches the workflow without a
     lookup.
   - Considered and rejected: the readable `bill/{customer_id}/{period_start}` (leaks the customer ID), and a random UUID
     (needs a lookup on every add and close, and one-bill-per-period must be enforced elsewhere).
@@ -123,20 +145,24 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - `ListBillLineItems` orders by `(created_at, id)`, not by ID alone. A v7 ID carries the worker's wall clock, which
     can run behind on another worker; `created_at` is `workflow.Now`, which never goes back within a bill.
 - **Workflow ID = `bill-{bill_id}`**, with reuse policy *reject duplicate*. That enforces at most one bill per customer
-  per currency per period, and a closed bill's workflow is never started again.
-- **CreateBill is idempotent.** A repeat of the same request returns the existing bill (200), so a client retrying
-  after a lost reply needs no special handling. A request for the same customer, currency and period start with a
-  different period end or grace period is `ALREADY_EXISTS` (409), with the existing bill ID in the error. A request
-  that leaves the grace period out matches any.
+  per month, and a closed bill's workflow is never started again.
+- **CreateBill is idempotent.** The first call answers 201 with `Location`; a repeat of the same request returns the
+  existing bill (200), so a client retrying after a lost reply needs no special handling. A request for the same
+  customer and month with a different currency or grace period is `ALREADY_EXISTS` (409), with the existing bill ID
+  and currency in the error. A request that leaves the grace period out matches any.
 - **The `Initialise` Update is idempotent.** It stores the bill only the first time and reports `Created`, and it
   returns the stored bill either way, so the API compares the parameters without another read.
-- **Line items carry a client-supplied `idempotency_key`.** The workflow keeps a set of seen keys, so a retried Update
+- **Line items carry a client-supplied `idempotency_key`**, in the body or the `Idempotency-Key` header; a request
+  whose header and body keys differ is rejected. The workflow keeps a set of seen keys, so a retried Update
   returns the original line item instead of adding a duplicate.
   - The same key with a different description or amount is rejected (`IdempotencyKeyReused`, `ALREADY_EXISTS`, 409),
     so a client that reuses a key by mistake learns of it instead of silently losing a fee.
   - The check runs before the closed check: a retry of an item accepted before the bill closed still returns the
     original.
-- **Periods** are half-open `[period_start, period_end)` in UTC.
+- **Periods** are calendar months, half-open `[first of the month, first of the next)` in UTC. CreateBill takes
+  `billing_month` (`YYYY-MM`) and derives both ends, so a client can't send a period that isn't a month. A future month
+  can be opened but takes no fees until it starts (`PERIOD_NOT_STARTED`); a month whose end plus grace period has
+  passed can't be opened, since its timer would close it at once.
 
 ## 6. Workflow durability (Decided)
 
@@ -159,6 +185,7 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
 - Workflow code is deterministic: no `time.Now`, no map iteration order in output, and line items kept in a slice.
 - Activities:
   - `RecordBill`: inserts the bill row, in the `Initialise` Update (or at close, for a bill never initialised).
+  - `ConvertAmount`: the exchange rate and converted amount for a fee in another currency (section 4).
   - `RecordLineItem`: inserts the line item and the new bill total in one transaction (section 7).
   - `FinaliseBill`: persists the frozen invoice at close.
   - `ChargeBill`: mocked payment provider, retried with backoff within the charge retry window. It is passed the
@@ -207,15 +234,17 @@ An open bill with no running workflow should not happen; it is logged and report
 
 ### Write path: AddLineItem
 
-1. The Update validator rejects a closed bill, a currency mismatch or bad precision. Nothing is written.
-2. The handler takes a workflow mutex, so line items for one bill are recorded strictly one at a time.
-3. It runs `RecordLineItem`, which in one Postgres transaction:
+1. The Update validator rejects a closed bill, a month not yet started or bad precision. Nothing is written.
+2. A fee in another currency is converted by the `ConvertAmount` activity (section 4). A failure stops here, with
+   nothing written.
+3. The handler takes a workflow mutex, so line items for one bill are recorded strictly one at a time.
+4. It runs `RecordLineItem`, which in one Postgres transaction:
    - upserts the item on `(bill_id, idempotency_key)`, replacing any row already stored under that key with the
      workflow's version (see orphan rows below);
    - sets the bill's total and line item count, guarded by `where line_item_count <= $new_count`. The count rises with
      every accepted item, so it doubles as the version: no separate `version` column. Equal counts are allowed so the
      workflow's write replaces an orphan's.
-4. Only after the activity succeeds does the handler add the item to the workflow state and reply.
+5. Only after the activity succeeds does the handler add the item to the workflow state and reply.
 
 Why save first, then update the workflow:
 
@@ -284,22 +313,47 @@ provisions that database in Docker, so `make test` and CI run the whole suite th
   - its version isn't the current one, so a later change to the sort order can't misread old tokens;
   - it was issued for other filters;
   - its sort time is missing or its ID isn't a UUID, so a crafted token fails as the caller's error, not the query's.
-- Overlapping periods for one customer are allowed, and nothing stops them. `GetCurrentBill` takes a currency and
-  returns that currency's open bill that accepts fees now: its period has started and its grace period after the end
-  has not run out. Last period's bill in its grace period overlaps this period's; the latest period start wins.
-  - Known gap: two overlapping bills in one currency can charge a customer twice for the same days. Preventing it
-    needs an exclusion constraint, and the workflow would then have to handle a create that fails after it started;
-    that is left to the caller that creates bills.
+- Periods can't overlap: each bill is one calendar month and the bill ID is derived from the customer and the month.
+  `GetCurrentBill` returns the customer's open bill that accepts fees now: its month has started and its grace period
+  after the month's end has not run out. Last month's bill in its grace period overlaps this month's; the newer month
+  wins.
+- Line items keep the conversion: `original_amount_minor` and `original_currency_code` as submitted, `exchange_rate`
+  as `numeric` (exact, the provider's decimal text), and `exchange_rate_at`. A fee in the bill's currency stores itself
+  as the original and a rate of 1.
+
+### State rules in the schema
+
+The workflow is the state machine, and it only writes consistent rows. Check constraints make Postgres refuse any row
+it could not have produced, so a bug or a manual edit can't leave a bill in an impossible state:
+
+| Constraint | Rule |
+| --- | --- |
+| `bills_status_known`, `bills_close_reason_known`, `bills_charge_status_known` | each enum column holds only a known key |
+| `bills_open_has_no_close` | an open bill has no close reason, close time, charge status or charge time |
+| `bills_closed_has_close` | a closed bill has a close reason, a close time and a charge status |
+| `bills_charge_completed_with_outcome` | a charge has a completion time exactly when it is `succeeded` or `failed` |
+
+`RecordBillCharge` also refuses to overwrite a final outcome: a charge that succeeded or failed stays that way.
+
+### Lifecycle events
+
+`bills_events` is an append-only log of each bill's transitions: `opened`, `closed`, `charge_succeeded`,
+`charge_failed`. Each row is written in the same transaction as the transition, with a snapshot of the bill's status,
+close reason, charge status, total and line item count, plus when the transition happened in the workflow
+(`occurred_at`) and when it was stored (`recorded_at`). A bill has at most one row per event, so an activity retry adds
+nothing. Triggers refuse `update`, `delete` and `truncate`, so the log can only grow. It records what happened to a
+bill, not who caused it (section 9).
 
 
 ### Tables and queries
 
-- Tables: `bills`, `bills_line_items`. Names are plural; a child table starts with its owner's plural name.
+- Tables: `bills`, `bills_line_items`, `bills_events`. Names are plural; a child table starts with its owner's plural name.
 - Queries:
-  - `InsertBill`
+  - `InsertBill` (and its `opened` event)
   - `RecordLineItem`: upserts the item and sets the total, guarded by line item count, in one transaction
-  - `FinaliseBill` (status, total, `closed_at`, `charge_status = PENDING`, drops orphan items)
-  - `RecordBillCharge` (`charge_status` SUCCEEDED or FAILED, `charge_completed_at`)
+  - `FinaliseBill` (status, total, `closed_at`, `charge_status = PENDING`, drops orphan items, `closed` event)
+  - `RecordBillCharge` (`charge_status` SUCCEEDED or FAILED, `charge_completed_at`, the charge event; never overwrites
+    a final outcome)
   - `GetBill`
   - `GetCurrentBill`
   - `ListBills` (filters + keyset pagination)
@@ -309,13 +363,17 @@ provisions that database in Docker, so `make test` and CI run the whole suite th
 
 | RPC | REST | Semantics |
 | --- | --- | --- |
-| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Starts the workflow. A repeat returns the existing bill; 409 (`ALREADY_EXISTS`) if it differs. |
+| `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Opens the customer's bill for `billing_month` and starts its workflow: 201 with `Location`. A repeat returns the existing bill (200); 409 (`ALREADY_EXISTS`) if the currency or grace period differs. |
 | `GetBill` | `GET /v1/bills/{bill_id}` | Status, charge status, total, line item count, timestamps. |
-| `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current?currency_code=USD` | The customer's open bill in a currency, so fee producers needn't track bill IDs. Latest period start wins on overlap. 404 if none. |
+| `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current` | The customer's open bill accepting fees now, so fee producers needn't track bill IDs. The newer month wins during a grace period. 404 if none. |
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency. Newest period first, keyset pagination. |
-| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update. 400 if closed (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`). |
+| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; converts a fee in another currency. The key may come in an `Idempotency-Key` header. 400 if closed or not started (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`); 503 if no rate can be had. |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
-| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; returns once delivered. Closing a closed bill succeeds. |
+| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 once delivered, since closing and charging finish asynchronously. Closing a closed bill succeeds. |
+
+**REST status codes.** Vanguard transcodes the gRPC contract and answers every success with 200. A middleware on the
+REST routes only rewrites a successful POST: to 201 when the handler set `Location` (CreateBill sets it only when it
+created the bill), and to 202 for `:close`. Errors and the other protocols are untouched.
 
 Response messages carry no `bool success` fields: a Connect error code reports failure, and a successful call is the
 success.
@@ -328,16 +386,18 @@ own `buf.validate.Violations` detail instead.
 
 | Reason | Code (HTTP) | When |
 | --- | --- | --- |
-| `BILL_NOT_FOUND` | `NOT_FOUND` (404) | no such bill, or no current bill for the customer and currency |
-| `BILL_EXISTS` | `ALREADY_EXISTS` (409) | CreateBill differs from the bill already there; metadata `bill_id` |
+| `BILL_NOT_FOUND` | `NOT_FOUND` (404) | no such bill, or no current bill for the customer |
+| `BILL_EXISTS` | `ALREADY_EXISTS` (409) | CreateBill differs from the bill already there in currency or grace period; metadata `bill_id`, `currency_code` |
 | `BILL_CLOSED` | `FAILED_PRECONDITION` (400) | a line item for a closed bill |
-| `INVALID_LINE_ITEM` | `INVALID_ARGUMENT` (400) | currency mismatch, sub-minor precision, total overflow |
+| `PERIOD_NOT_STARTED` | `FAILED_PRECONDITION` (400) | a line item for a bill whose month has not started |
+| `INVALID_LINE_ITEM` | `INVALID_ARGUMENT` (400) | a currency the rate provider doesn't quote, sub-minor precision, total overflow |
 | `IDEMPOTENCY_KEY_REUSED` | `ALREADY_EXISTS` (409) | the key was used for a different line item |
 | `TOO_MANY_LINE_ITEMS` | `RESOURCE_EXHAUSTED` (429) | the bill reached its line item limit |
-| `INVALID_PERIOD` | `INVALID_ARGUMENT` (400) | a period timestamp finer than a microsecond, which Postgres can't store |
+| `INVALID_PERIOD` | `INVALID_ARGUMENT` (400) | a `billing_month` that isn't `YYYY-MM`, or whose end plus grace period has passed |
 | `INVALID_PAGE_TOKEN` | `INVALID_ARGUMENT` (400) | a token from another query, or tampered with |
 | `BILL_NOT_READY` | `UNAVAILABLE` (503) | the bill's workflow has not stored it yet; retry |
 | `STORAGE_UNAVAILABLE` | `UNAVAILABLE` (503) | Postgres failed while an add or a create waited on the workflow; retry |
+| `EXCHANGE_RATE_UNAVAILABLE` | `UNAVAILABLE` (503) | no exchange rate could be fetched for a fee in another currency; retry |
 | `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | Temporal unreachable, or the workflow did not answer within `workflow_timeout` (typically no worker); retry |
 
 Anything else is `INTERNAL` with a generic message; the cause is logged, never returned. That includes Postgres
@@ -345,7 +405,7 @@ failing on a read, or on CreateBill's first lookup: the handler can't tell an ou
 promise that a retry will help.
 
 Metadata names what the error is about where the API knows it: `bill_id` on `BILL_EXISTS`, and on `BILL_NOT_FOUND` or
-`BILL_CLOSED` answered from storage; `customer_id` and `currency_code` when GetCurrentBill finds nothing. Rejections
+`BILL_CLOSED` answered from storage; `customer_id` when GetCurrentBill finds nothing. Rejections
 that come from the running workflow carry no metadata; the request already names the bill.
 
 ### Validation and third-party protos (Decided)
@@ -353,12 +413,13 @@ that come from the running workflow carry no metadata; the request already names
 Validation happens in three layers:
 
 1. **Request shape: protovalidate**, before any handler runs. Rules live in `bill_service.proto` as annotations: UUID
-   bill IDs, the supported currencies, positive amounts, field lengths, `period_end_at > period_start_at`, page size.
+   bill IDs, the supported currencies, positive amounts, field lengths, the `billing_month` format, page size.
    `connectrpc.com/validate` enforces them identically for gRPC, Connect and REST, and clients see them in the contract.
 2. **Business rules: Go**, in the handler and the workflow. These depend on the bill's state, which annotations
-   can't see: the currency matches the bill, no sub-minor precision, overflow-checked sums, the bill is still open,
-   idempotency keys.
-3. **Storage: database constraints**, such as unique keys, as the last guard.
+   can't see: the month has started, no sub-minor precision, overflow-checked sums, the bill is still open,
+   idempotency keys, conversion.
+3. **Storage: database constraints** as the last guard: unique keys, positive amounts and rates, and the state rules
+   in section 7.
 
 Tag-based Go validators (govalidator, go-playground/validator) were rejected: protoc-gen-go owns the generated
 structs, so tags could only be injected by post-processing the generated code or by copying every request into a
@@ -390,8 +451,11 @@ Omitted to keep the exercise focused. Each would be required before production.
   customer. Fee producers should be scoped to the fee types they own.
 - **Enumerable identifiers.** Bill IDs derived from `customer_id` and period are guessable. Without authorization, any
   caller can read any customer's bill.
-- **Audit trail.** Line items don't record which service or user added them.
-- **Real payment provider, FX, credits and refunds, tax.**
+- **Who did it.** `bills_events` records each bill's transitions, but neither it nor the line items record which
+  service or user caused them.
+- **Production exchange rates.** The free endpoint publishes once a day, is rate-limited and offers no SLA. A bank
+  would use a paid feed or its own rates, and might add a spread.
+- **Real payment provider, credits and refunds, tax.**
 
 ## 10. Repository layout
 
@@ -402,7 +466,7 @@ a service at the app root with the gateway manifest beside it; `encore.service.j
 encore.app.json                    # app manifest; proto import root third_party/proto
 encore.service.json                # the fees service: grpc spec, REST under /v1, worker "temporal"
 encore.gateway.json                # the "api" gateway
-fees.config.toml                   # Temporal address and task queue, default grace period, limits, timeouts
+fees.config.toml                   # Temporal, exchange-rate endpoint, default grace period, limits, timeouts
 buf.yaml, buf.gen.yaml             # buf module at proto/, generating into gen/go
 cmd/
   server/main.go                   # API process: encore.Run
@@ -412,7 +476,8 @@ internal/
   server/                          # one connect server: connecthttp + Vanguard, validation, health, reflection
   handler/                         # the API: writes through the workflow client, reads from the repository, errors
   payment/                         # fake payment provider: declines and outages chosen by customer ID
-  money/                           # exact arithmetic on google.type.Money, currency table
+  exchange/                        # exchange rates from ExchangeRate-API's open endpoint, cached per publication
+  money/                           # exact arithmetic on google.type.Money, currency table, half-even conversion
   workflow/                        # bill workflow, activities, the client the API calls it through
   repository/                      # the fees database, its queries and migrations/
 proto/fees/v1/                     # the public contract
@@ -433,8 +498,8 @@ Code conventions:
   - Postgres stores each enum value's `key` option (see section 7).
   - The one helper layer is `internal/money`, because `google.type.Money` has no arithmetic.
 - Tests are `package x_test` and exercise the exported API only.
-- Interfaces are declared, unexported, in the package that consumes them (`billStore`, `paymentProvider` in
-  `internal/workflow`). Implementations elsewhere satisfy them implicitly and never import them.
+- Interfaces are declared, unexported, in the package that consumes them (`billStore`, `paymentProvider`,
+  `exchangeRates` in `internal/workflow`). Implementations elsewhere satisfy them implicitly and never import them.
 - GoMock for collaborators, generated in source mode into the `_test` package, so mocks stay out of the build and tests
   still use only the exported API. No test-only production code: tests fake the external boundary instead.
 - Declaration order in each file: constants, variables, interfaces and types, constructors, public functions and
@@ -478,3 +543,12 @@ stays visible. Every commit builds and passes lint and tests.
 6. `feat/bill-storage`: migrations, queries, record and finalise activities, tests.
 7. `feat/bill-api`: the API handler, workflow client, worker, config, fake payments, error mapping, tests.
 8. `docs/readme`: run and test guide, design rationale, Encore v1 vs v2, followed by an AI critical review pass.
+
+Then, from reviewing the result against the brief:
+
+9. `feat/monthly-billing-period`: bills by calendar month (`billing_month`); no fees before the month, no bills for a
+   month already over.
+10. `feat/currency-conversion`: fees in any supported currency, converted into the bill's; one bill per customer per
+    month.
+11. `feat/bill-lifecycle-guards`: the state rules as check constraints, and the `bills_events` log.
+12. `feat/rest-semantics`: 201 with `Location`, 202 on close, the `Idempotency-Key` header.
