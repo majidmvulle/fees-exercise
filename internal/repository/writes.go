@@ -15,10 +15,24 @@ import (
 	"github.com/majidmvulle/fees-exercise/internal/money"
 )
 
+// Events in a bill's lifecycle, as bills_events.event stores them.
+const (
+	eventOpened          = "opened"
+	eventClosed          = "closed"
+	eventChargeSucceeded = "charge_succeeded"
+	eventChargeFailed    = "charge_failed"
+)
+
 // errBillMissing is returned when a write targets a bill that was never stored.
 var errBillMissing = errors.New("bill is not stored")
 
-// InsertBill stores a newly opened bill. Storing it again changes nothing.
+// chargeEvents are the events of the charge outcomes that end a bill's lifecycle.
+var chargeEvents = map[feesv1.ChargeStatus]string{
+	feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED: eventChargeSucceeded,
+	feesv1.ChargeStatus_CHARGE_STATUS_FAILED:    eventChargeFailed,
+}
+
+// InsertBill stores a newly opened bill and its opened event. Storing it again changes nothing.
 func (s *Store) InsertBill(ctx context.Context, bill *feesv1.Bill) error {
 	status, err := enumKey(bill.GetStatus())
 	if err != nil {
@@ -30,20 +44,22 @@ func (s *Store) InsertBill(ctx context.Context, bill *feesv1.Bill) error {
 		return fmt.Errorf("bill total: %w", err)
 	}
 
-	_, err = s.write.Exec(ctx, `
-		insert into bills (id, customer_id, currency_code, status, period_start_at, period_end_at,
-			close_grace_period_ns, total_minor, line_item_count, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		on conflict (id) do nothing`,
-		bill.GetId(), bill.GetCustomerId(), bill.GetCurrencyCode(), status,
-		bill.GetPeriodStartAt().AsTime(), bill.GetPeriodEndAt().AsTime(),
-		bill.GetCloseGracePeriod().AsDuration().Nanoseconds(), total, bill.GetLineItemCount(),
-		bill.GetCreatedAt().AsTime())
-	if err != nil {
-		return fmt.Errorf("inserting bill %s: %w", bill.GetId(), err)
-	}
+	return s.inTransaction(ctx, func(tx *postgres.Tx) error {
+		_, err := tx.Exec(ctx, `
+			insert into bills (id, customer_id, currency_code, status, period_start_at, period_end_at,
+				close_grace_period_ns, total_minor, line_item_count, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			on conflict (id) do nothing`,
+			bill.GetId(), bill.GetCustomerId(), bill.GetCurrencyCode(), status,
+			bill.GetPeriodStartAt().AsTime(), bill.GetPeriodEndAt().AsTime(),
+			bill.GetCloseGracePeriod().AsDuration().Nanoseconds(), total, bill.GetLineItemCount(),
+			bill.GetCreatedAt().AsTime())
+		if err != nil {
+			return fmt.Errorf("inserting bill %s: %w", bill.GetId(), err)
+		}
 
-	return nil
+		return appendEvent(ctx, tx, bill.GetId(), eventOpened, bill.GetCreatedAt().AsTime())
+	})
 }
 
 // RecordLineItem stores a line item and sets its bill's total and line item count, in one transaction.
@@ -116,8 +132,9 @@ func (s *Store) RecordLineItem(
 	})
 }
 
-// FinaliseBill stores the closed bill and deletes its line items whose IDs are not in lineItemIDs: rows committed
-// for adds the workflow saw fail, which the client never retried. The stored bill then matches the invoice exactly.
+// FinaliseBill stores the closed bill and its closed event, and deletes its line items whose IDs are not in
+// lineItemIDs: rows committed for adds the workflow saw fail, which the client never retried. The stored bill then
+// matches the invoice exactly.
 //
 // A charge outcome already stored is kept, so a late retry cannot move the charge back to PENDING.
 func (s *Store) FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs []string) error {
@@ -161,25 +178,68 @@ func (s *Store) FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs
 			return fmt.Errorf("deleting orphan line items of bill %s: %w", bill.GetId(), err)
 		}
 
-		return nil
+		return appendEvent(ctx, tx, bill.GetId(), eventClosed, bill.GetClosedAt().AsTime())
 	})
 }
 
-// RecordBillCharge stores the bill's charge outcome and when the charge completed.
+// RecordBillCharge stores the bill's charge outcome, when the charge completed, and the charge's event. An outcome
+// already stored is final and is kept: a retry finds it there and changes nothing. A bill that is not closed has no
+// charge to record, which the database refuses.
 func (s *Store) RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error {
 	chargeStatus, err := enumKey(bill.GetChargeStatus())
 	if err != nil {
 		return err
 	}
 
-	result, err := s.write.Exec(ctx, `update bills set charge_status = $2, charge_completed_at = $3 where id = $1`,
-		bill.GetId(), chargeStatus, optionalTime(bill.GetChargeCompletedAt()))
+	return s.inTransaction(ctx, func(tx *postgres.Tx) error {
+		result, err := tx.Exec(ctx, `
+			update bills set charge_status = $2, charge_completed_at = $3
+			where id = $1 and coalesce(charge_status, '') not in ('succeeded', 'failed')`,
+			bill.GetId(), chargeStatus, optionalTime(bill.GetChargeCompletedAt()))
+		if err != nil {
+			return fmt.Errorf("recording charge of bill %s: %w", bill.GetId(), err)
+		}
+
+		if result.RowsAffected() == 0 {
+			return checkBillStored(ctx, tx, bill.GetId())
+		}
+
+		event, ok := chargeEvents[bill.GetChargeStatus()]
+		if !ok {
+			return nil
+		}
+
+		return appendEvent(ctx, tx, bill.GetId(), event, bill.GetChargeCompletedAt().AsTime())
+	})
+}
+
+// appendEvent records that event happened to the bill at occurredAt, with the state the bill's row now holds, so the
+// event shows exactly what was committed with it. An event the bill already has is kept as it is.
+func appendEvent(ctx context.Context, tx *postgres.Tx, billID, event string, occurredAt time.Time) error {
+	_, err := tx.Exec(ctx, `
+		insert into bills_events (bill_id, event, status, close_reason, charge_status, total_minor, line_item_count,
+			occurred_at)
+		select id, $2, status, close_reason, charge_status, total_minor, line_item_count, $3 from bills where id = $1
+		on conflict (bill_id, event) do nothing`,
+		billID, event, occurredAt)
 	if err != nil {
-		return fmt.Errorf("recording charge of bill %s: %w", bill.GetId(), err)
+		return fmt.Errorf("recording the %s event of bill %s: %w", event, billID, err)
 	}
 
-	if result.RowsAffected() == 0 {
-		return fmt.Errorf("recording charge of bill %s: %w", bill.GetId(), errBillMissing)
+	return nil
+}
+
+// checkBillStored returns errBillMissing unless the bill is stored.
+func checkBillStored(ctx context.Context, tx *postgres.Tx, billID string) error {
+	var exists bool
+
+	err := tx.QueryRow(ctx, `select exists (select 1 from bills where id = $1)`, billID).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("checking bill %s exists: %w", billID, err)
+	}
+
+	if !exists {
+		return fmt.Errorf("bill %s: %w", billID, errBillMissing)
 	}
 
 	return nil
