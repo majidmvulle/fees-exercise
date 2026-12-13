@@ -7,6 +7,7 @@ package fees.workflow.v1;
 
 import "fees/v1/bill.proto";
 import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
 import "google/type/money.proto";
 
 // Limits bound one bill. They are fixed into the workflow's input when the bill is created, so a configuration change
@@ -60,4 +61,24 @@ message FinaliseBillInput {
   fees.v1.Bill bill = 1;
   // line_item_ids are the IDs of the bill's line items; stored line items outside this set are deleted.
   repeated string line_item_ids = 2;
+}
+
+// ConvertAmountInput asks for a fee to be converted into a bill's currency.
+message ConvertAmountInput {
+  // amount is the fee as submitted.
+  google.type.Money amount = 1;
+  // currency_code is the bill's currency.
+  string currency_code = 2;
+}
+
+// ConvertAmountResult is a converted fee and the rate it was converted at. Being an activity result, it is kept in the
+// workflow's history, so a replay converts at the same rate.
+message ConvertAmountResult {
+  // amount is the fee in the bill's currency, rounded half to even to its minor unit.
+  google.type.Money amount = 1;
+  // exchange_rate is how many units of the bill's currency one unit of the fee's currency was worth, as a decimal
+  // string.
+  string exchange_rate = 2;
+  // exchange_rate_at is when the provider published the rate.
+  google.protobuf.Timestamp exchange_rate_at = 3;
 }

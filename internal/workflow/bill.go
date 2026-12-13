@@ -29,12 +29,16 @@ const (
 	ErrorTypeBillClosed = "BillClosed"
 	// ErrorTypePeriodNotStarted: the bill's billing period has not started, so it does not accept line items yet.
 	ErrorTypePeriodNotStarted = "PeriodNotStarted"
-	// ErrorTypeInvalidLineItem: the amount has the wrong currency, is not positive, or would overflow the total.
+	// ErrorTypeInvalidLineItem: the amount is not positive, is in a currency that cannot be converted, or would
+	// overflow the total.
 	ErrorTypeInvalidLineItem = "InvalidLineItem"
 	// ErrorTypeIdempotencyKeyReused: the key belongs to a line item with a different description or amount.
 	ErrorTypeIdempotencyKeyReused = "IdempotencyKeyReused"
 	// ErrorTypeTooManyLineItems: the bill holds as many line items as it may.
 	ErrorTypeTooManyLineItems = "TooManyLineItems"
+	// ErrorTypeExchangeRateUnavailable: no exchange rate could be fetched for the fee's currency; retry with the same
+	// key.
+	ErrorTypeExchangeRateUnavailable = "ExchangeRateUnavailable"
 	// ErrorTypeStorageUnavailable: the change could not be stored, so it was not made; retry with the same key.
 	ErrorTypeStorageUnavailable = "StorageUnavailable"
 	// ErrorTypePaymentDeclined: the payment provider refused the charge.
@@ -50,16 +54,16 @@ const (
 	DefaultMaxLineItemsBytes = 1_500_000
 )
 
-// billIDNamespace scopes the UUIDv5 bill IDs to this service, so the same customer, currency and period hash to an
-// ID that no other system derives. Changing it would re-key every bill.
+// billIDNamespace scopes the UUIDv5 bill IDs to this service, so the same customer and period hash to an ID that no
+// other system derives. Changing it would re-key every bill.
 var billIDNamespace = uuid.MustParse("6f1c6e0e-5b7e-4c55-9a43-6d0f4d2c8a91")
 
-// BillID returns the ID of a customer's bill in currencyCode for the period starting at periodStart. It is a UUIDv5,
-// so the same customer, currency and period always give the same ID: a bill can be addressed without a lookup, and
-// creating it twice is detectable. The currency is part of it because a customer can hold bills in several
-// currencies for the same period.
-func BillID(customerID, currencyCode string, periodStart time.Time) string {
-	name := customerID + "\x00" + currencyCode + "\x00" + periodStart.UTC().Format(time.RFC3339Nano)
+// BillID returns the ID of a customer's bill for the period starting at periodStart. It is a UUIDv5, so the same
+// customer and period always give the same ID: a bill can be addressed without a lookup, and creating it twice is
+// detectable. The currency is not part of it: a customer has one bill per period, and fees in other currencies are
+// converted into the bill's.
+func BillID(customerID string, periodStart time.Time) string {
+	name := customerID + "\x00" + periodStart.UTC().Format(time.RFC3339Nano)
 
 	return uuid.NewSHA1(billIDNamespace, []byte(name)).String()
 }

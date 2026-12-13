@@ -17,3 +17,9 @@ workflow_timeout = "10s"
 host_port = "localhost:7233"
 namespace = "default"
 task_queue = "bills"
+
+# Where fees in another currency than their bill's get their exchange rate: ExchangeRate-API's free open endpoint,
+# which needs no key and updates once a day. Rates by ExchangeRate-API (https://www.exchangerate-api.com).
+[exchange_rates]
+base_url = "https://open.er-api.com/v6"
+request_timeout = "3s"

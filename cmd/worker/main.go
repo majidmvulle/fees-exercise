@@ -4,6 +4,8 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"time"
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
@@ -11,6 +13,7 @@ import (
 	"sdk.encore.dev/v2/shutdown"
 
 	"github.com/majidmvulle/fees-exercise/internal/config"
+	"github.com/majidmvulle/fees-exercise/internal/exchange"
 	"github.com/majidmvulle/fees-exercise/internal/payment"
 	"github.com/majidmvulle/fees-exercise/internal/repository"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
@@ -21,7 +24,8 @@ func main() {
 
 	encore.Start()
 
-	temporalSettings := config.Get().Temporal
+	settings := config.Get()
+	temporalSettings := settings.Temporal
 
 	temporal, err := client.Dial(client.Options{
 		HostPort:  temporalSettings.HostPort,
@@ -35,7 +39,9 @@ func main() {
 	defer temporal.Close()
 
 	bills := worker.New(temporal, temporalSettings.TaskQueue, worker.Options{})
-	workflow.Register(bills, repository.New(), payment.NewFake())
+	rates := exchange.NewOpenERAPI(settings.ExchangeRates.BaseURL,
+		&http.Client{Timeout: config.DurationOf(settings.ExchangeRates.RequestTimeout)}, time.Now)
+	workflow.Register(bills, repository.New(), payment.NewFake(), rates)
 
 	// Stop taking new tasks when shutdown begins; Temporal hands unfinished ones to another worker.
 	stop := make(chan any)

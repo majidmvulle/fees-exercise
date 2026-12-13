@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+	moneypb "google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -197,11 +198,25 @@ func (r *billRun) validateAddLineItem(ctx workflow.Context, request *feesv1.AddL
 	return nil
 }
 
-// addLineItem stores an accepted line item, then adds it to the bill. Storing first means a failed write leaves
-// nothing to undo, and no reader of the workflow sees an item that might not persist.
+// addLineItem converts an accepted line item into the bill's currency, stores it, then adds it to the bill. Storing
+// first means a failed write leaves nothing to undo, and no reader of the workflow sees an item that might not
+// persist.
 func (r *billRun) addLineItem(
 	ctx workflow.Context, request *feesv1.AddLineItemRequest,
 ) (*feesv1.AddLineItemResponse, error) {
+	// A retry of a line item already added is answered without fetching a rate, so it succeeds even while the rates
+	// provider is down.
+	if index, duplicate, err := r.checkLineItem(request); duplicate || err != nil {
+		return r.duplicateResponse(index, err)
+	}
+
+	// Converted before taking the storage lock, so a slow rates provider does not hold up the bill's other line
+	// items. Fees already in the bill's currency run no activity, which keeps their history what it always was.
+	item, err := r.newLineItem(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+
 	if err := r.storage.Lock(ctx); err != nil {
 		return nil, fmt.Errorf("waiting to store the line item: %w", err)
 	}
@@ -218,19 +233,13 @@ func (r *billRun) addLineItem(
 		return r.lineItemResponse(r.lineItems[index]), nil
 	}
 
-	total, err := money.Add(r.bill.GetTotal(), request.GetAmount())
+	total, err := money.Add(r.bill.GetTotal(), item.GetAmount())
 	if err != nil {
 		return nil, temporal.NewApplicationErrorWithCause("the total would overflow", ErrorTypeInvalidLineItem, err)
 	}
 
-	item := &feesv1.LineItem{
-		Id:             newLineItemID(ctx),
-		BillId:         r.bill.GetId(),
-		IdempotencyKey: request.GetIdempotencyKey(),
-		Description:    request.GetDescription(),
-		Amount:         proto.CloneOf(request.GetAmount()),
-		CreatedAt:      timestamppb.New(workflow.Now(ctx)),
-	}
+	item.Id = newLineItemID(ctx)
+	item.CreatedAt = timestamppb.New(workflow.Now(ctx))
 	input := &workflowv1.RecordLineItemInput{LineItem: item, Total: total, LineItemCount: r.bill.GetLineItemCount() + 1}
 
 	activityCtx := workflow.WithActivityOptions(ctx, storageActivityOptions())
@@ -248,6 +257,54 @@ func (r *billRun) addLineItem(
 	return r.lineItemResponse(item), nil
 }
 
+// newLineItem returns the line item a request asks for, with its amount in the bill's currency. A fee in another
+// currency is converted at the rate the ConvertAmount activity fetches, which the history keeps, so a replay
+// converts it the same way. The item has no ID or creation time yet.
+func (r *billRun) newLineItem(ctx workflow.Context, request *feesv1.AddLineItemRequest) (*feesv1.LineItem, error) {
+	item := &feesv1.LineItem{
+		BillId:         r.bill.GetId(),
+		IdempotencyKey: request.GetIdempotencyKey(),
+		Description:    request.GetDescription(),
+		Amount:         proto.CloneOf(request.GetAmount()),
+		OriginalAmount: proto.CloneOf(request.GetAmount()),
+		ExchangeRate:   "1",
+	}
+
+	if request.GetAmount().GetCurrencyCode() == r.bill.GetCurrencyCode() {
+		return item, nil
+	}
+
+	input := &workflowv1.ConvertAmountInput{Amount: request.GetAmount(), CurrencyCode: r.bill.GetCurrencyCode()}
+	activityCtx := workflow.WithActivityOptions(ctx, storageActivityOptions())
+
+	var converted workflowv1.ConvertAmountResult
+	if err := workflow.ExecuteActivity(activityCtx, activities.ConvertAmount, input).Get(ctx, &converted); err != nil {
+		var appErr *temporal.ApplicationError
+		if errors.As(err, &appErr) && appErr.Type() == ErrorTypeInvalidLineItem {
+			return nil, temporal.NewApplicationErrorWithCause("the fee cannot be converted into the bill's currency",
+				ErrorTypeInvalidLineItem, err)
+		}
+
+		return nil, temporal.NewApplicationErrorWithCause("no exchange rate could be fetched",
+			ErrorTypeExchangeRateUnavailable, err)
+	}
+
+	item.Amount = converted.GetAmount()
+	item.ExchangeRate = converted.GetExchangeRate()
+	item.ExchangeRateAt = converted.GetExchangeRateAt()
+
+	return item, nil
+}
+
+// duplicateResponse answers a line item checkLineItem found to be a repeat, or the error it found.
+func (r *billRun) duplicateResponse(index int, err error) (*feesv1.AddLineItemResponse, error) {
+	if err != nil {
+		return nil, err
+	}
+
+	return r.lineItemResponse(r.lineItems[index]), nil
+}
+
 // checkLineItem checks a line item against the bill and the items already on it. A repeat of an earlier request
 // reports duplicate and that item's index; the same key with a different description or amount is an error.
 func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, duplicate bool, err error) {
@@ -255,7 +312,7 @@ func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, 
 		original := r.lineItems[index]
 
 		sameRequest := original.GetDescription() == request.GetDescription() &&
-			proto.Equal(original.GetAmount(), request.GetAmount())
+			proto.Equal(submittedAmount(original), request.GetAmount())
 		if !sameRequest {
 			return 0, false, temporal.NewApplicationError(
 				"the idempotency key was already used for a different line item", ErrorTypeIdempotencyKeyReused)
@@ -268,14 +325,9 @@ func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, 
 }
 
 // checkNewLineItem checks a new line item against the bill: its amount's currency, sign and size, and the bill's
-// room for another item.
+// room for another item. A fee in another currency is checked against the total only once it is converted.
 func (r *billRun) checkNewLineItem(request *feesv1.AddLineItemRequest) error {
 	amount := request.GetAmount()
-
-	if amount.GetCurrencyCode() != r.bill.GetCurrencyCode() {
-		return temporal.NewApplicationErrorWithCause("the amount is not in the bill's currency",
-			ErrorTypeInvalidLineItem, money.ErrCurrencyMismatch)
-	}
 
 	minorUnits, err := money.MinorUnits(amount)
 	if err != nil {
@@ -297,11 +349,25 @@ func (r *billRun) checkNewLineItem(request *feesv1.AddLineItemRequest) error {
 			ErrorTypeTooManyLineItems)
 	}
 
+	if amount.GetCurrencyCode() != r.bill.GetCurrencyCode() {
+		return nil
+	}
+
 	if _, err := money.Add(r.bill.GetTotal(), amount); err != nil {
 		return temporal.NewApplicationErrorWithCause("the total would overflow", ErrorTypeInvalidLineItem, err)
 	}
 
 	return nil
+}
+
+// submittedAmount returns the amount a line item was submitted with. Items added before conversion existed have no
+// original amount: they were always in the bill's currency, so their amount is what was submitted.
+func submittedAmount(item *feesv1.LineItem) *moneypb.Money {
+	if item.GetOriginalAmount() != nil {
+		return item.GetOriginalAmount()
+	}
+
+	return item.GetAmount()
 }
 
 // close freezes the bill, stores the invoice, charges the total and stores the outcome. Every step is retried

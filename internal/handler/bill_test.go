@@ -34,7 +34,7 @@ var (
 	now         = time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
 	periodStart = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	periodEnd   = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	billID      = workflow.BillID(customerID, usd, periodStart)
+	billID      = workflow.BillID(customerID, periodStart)
 	settings    = handler.Settings{
 		DefaultCloseGracePeriod: 24 * time.Hour,
 		MaxLineItems:            100,
@@ -89,11 +89,23 @@ func TestCreateBill_ARepeatReturnsTheStoredBill(t *testing.T) {
 func TestCreateBill_AConflictingRequestIsAlreadyExists(t *testing.T) {
 	t.Parallel()
 
-	ht := newHandlerTest(t)
-	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(openBill(t), nil)
+	otherCurrency := createRequest(nil)
+	otherCurrency.CurrencyCode = "GEL"
 
-	_, err := ht.handler.CreateBill(t.Context(), createRequest(durationpb.New(time.Hour)))
-	assertError(t, err, connect.CodeAlreadyExists, handler.ReasonBillExists)
+	for name, request := range map[string]*feesv1.CreateBillRequest{
+		"other grace period": createRequest(durationpb.New(time.Hour)),
+		"other currency":     otherCurrency,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ht := newHandlerTest(t)
+			ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(openBill(t), nil)
+
+			_, err := ht.handler.CreateBill(t.Context(), request)
+			assertError(t, err, connect.CodeAlreadyExists, handler.ReasonBillExists)
+		})
+	}
 }
 
 func TestCreateBill_DerivesThePeriodFromTheMonthInUTC(t *testing.T) {
@@ -114,7 +126,7 @@ func TestCreateBill_DerivesThePeriodFromTheMonthInUTC(t *testing.T) {
 			t.Parallel()
 
 			ht := newHandlerTest(t)
-			id := workflow.BillID(customerID, usd, test.start)
+			id := workflow.BillID(customerID, test.start)
 			ht.store.EXPECT().GetBill(gomock.Any(), id).Return(nil, repository.ErrNotFound)
 			ht.workflows.EXPECT().Initialise(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(_ context.Context, input *workflowv1.BillWorkflowInput) (*workflowv1.InitialiseResult, error) {
@@ -146,7 +158,7 @@ func TestCreateBill_RejectsAMonthWhoseGracePeriodIsOver(t *testing.T) {
 	// now is 2026-12-13: November ended on the 1st, and its 24-hour grace period on the 2nd.
 	request := createRequest(nil)
 	request.BillingMonth = "2026-11"
-	november := workflow.BillID(customerID, usd, date(2026, 11))
+	november := workflow.BillID(customerID, date(2026, 11))
 
 	t.Run("new bill", func(t *testing.T) {
 		t.Parallel()
@@ -254,6 +266,10 @@ func TestAddLineItem_MapsWorkflowErrors(t *testing.T) {
 			handler.ReasonStorageUnavailable,
 		},
 		{
+			rejection(workflow.ErrorTypeExchangeRateUnavailable), connect.CodeUnavailable,
+			handler.ReasonExchangeRateUnavailable,
+		},
+		{
 			fmt.Errorf("%w: no worker", workflow.ErrUnavailable), connect.CodeUnavailable,
 			handler.ReasonWorkflowUnavailable,
 		},
@@ -344,7 +360,7 @@ func TestReads_ComeFromTheStore(t *testing.T) {
 	ctx := t.Context()
 
 	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(bill, nil)
-	ht.store.EXPECT().GetCurrentBill(gomock.Any(), customerID, usd, now).Return(bill, nil)
+	ht.store.EXPECT().GetCurrentBill(gomock.Any(), customerID, now).Return(bill, nil)
 	ht.store.EXPECT().ListBills(gomock.Any(), gomock.Any()).
 		Return(&feesv1.ListBillsResponse{Bills: []*feesv1.Bill{bill}}, nil)
 	ht.store.EXPECT().ListBillLineItems(gomock.Any(), gomock.Any()).Return(&feesv1.ListBillLineItemsResponse{}, nil)
@@ -354,7 +370,7 @@ func TestReads_ComeFromTheStore(t *testing.T) {
 		t.Errorf("GetBill = %v, %v", got, err)
 	}
 
-	currentRequest := &feesv1.GetCurrentBillRequest{CustomerId: customerID, CurrencyCode: usd}
+	currentRequest := &feesv1.GetCurrentBillRequest{CustomerId: customerID}
 
 	current, err := ht.handler.GetCurrentBill(ctx, currentRequest)
 	if err != nil || !proto.Equal(current.GetBill(), bill) {
@@ -377,14 +393,14 @@ func TestReads_MapStoreErrors(t *testing.T) {
 	ctx := t.Context()
 
 	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
-	ht.store.EXPECT().GetCurrentBill(gomock.Any(), customerID, usd, now).Return(nil, repository.ErrNotFound)
+	ht.store.EXPECT().GetCurrentBill(gomock.Any(), customerID, now).Return(nil, repository.ErrNotFound)
 	ht.store.EXPECT().ListBills(gomock.Any(), gomock.Any()).Return(nil, repository.ErrInvalidPageToken)
 	ht.store.EXPECT().ListBillLineItems(gomock.Any(), gomock.Any()).Return(nil, errors.New("connection reset"))
 
 	_, err := ht.handler.GetBill(ctx, &feesv1.GetBillRequest{BillId: billID})
 	assertError(t, err, connect.CodeNotFound, handler.ReasonBillNotFound)
 
-	currentRequest := &feesv1.GetCurrentBillRequest{CustomerId: customerID, CurrencyCode: usd}
+	currentRequest := &feesv1.GetCurrentBillRequest{CustomerId: customerID}
 
 	_, err = ht.handler.GetCurrentBill(ctx, currentRequest)
 	assertError(t, err, connect.CodeNotFound, handler.ReasonBillNotFound)

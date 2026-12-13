@@ -21,6 +21,16 @@ type Fees struct {
 	WorkflowTimeout encoreconfig.Duration `json:"workflow_timeout"`
 	// Temporal says where the bill workflows run.
 	Temporal Temporal `json:"temporal"`
+	// ExchangeRates says where fees in another currency than their bill's get their conversion rate.
+	ExchangeRates ExchangeRates `json:"exchange_rates"`
+}
+
+// ExchangeRates locates the exchange-rate provider.
+type ExchangeRates struct {
+	// BaseURL is the provider's open endpoint, such as https://open.er-api.com/v6.
+	BaseURL string `config:"min_len=1" json:"base_url"`
+	// RequestTimeout bounds one request to the provider.
+	RequestTimeout encoreconfig.Duration `json:"request_timeout"`
 }
 
 // Temporal locates the Temporal service and the task queue the bill workflows run on.

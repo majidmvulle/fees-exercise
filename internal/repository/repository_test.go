@@ -99,6 +99,30 @@ func TestStore_RecordLineItemSetsTheTotal(t *testing.T) {
 	assertStoredLineItems(ctx, t, store, bill.GetId(), first, second)
 }
 
+func TestStore_RecordLineItemKeepsTheConversion(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := openBill(t, customer, december, usd)
+	mustInsert(ctx, t, store, bill)
+
+	converted := lineItem(t, bill, "fee-1", 385)
+	converted.OriginalAmount = &moneypb.Money{CurrencyCode: "OMR", Units: 1, Nanos: 481_000_000}
+	converted.ExchangeRate = "2.6007999"
+	converted.ExchangeRateAt = timestamppb.New(december.Add(-time.Hour))
+
+	// Accepted by a worker from before conversion existed: no original amount or rate, as it was in the bill's
+	// currency.
+	legacy := lineItem(t, bill, "fee-2", 250)
+	legacy.OriginalAmount, legacy.ExchangeRate = nil, ""
+
+	mustRecord(ctx, t, store, converted, 385, 1)
+	mustRecord(ctx, t, store, legacy, 635, 2)
+
+	legacy.OriginalAmount, legacy.ExchangeRate = usdAmount(t, 250), "1"
+	assertStoredLineItems(ctx, t, store, bill.GetId(), converted, legacy)
+}
+
 func TestStore_RecordLineItemReplacesARowStoredUnderTheSameKey(t *testing.T) {
 	t.Parallel()
 
@@ -220,32 +244,29 @@ func TestStore_GetCurrentBill(t *testing.T) {
 	now := december.Add(20 * 24 * time.Hour)
 
 	monthly := openBill(t, customer, december, usd)
-	overlapping := openBill(t, customer, december.Add(14*24*time.Hour), usd)
-	otherCurrency := openBill(t, customer, december.Add(15*24*time.Hour), "GEL")
+	overlapping := openBill(t, customer, december.Add(14*24*time.Hour), "GEL")
 	closedLater := openBill(t, customer, december.Add(16*24*time.Hour), usd)
 	future := openBill(t, customer, now.Add(time.Hour), usd)
 	otherCustomer := openBill(t, "cust_2", december.Add(17*24*time.Hour), usd)
 
-	for _, bill := range []*feesv1.Bill{monthly, overlapping, otherCurrency, closedLater, future, otherCustomer} {
+	for _, bill := range []*feesv1.Bill{monthly, overlapping, closedLater, future, otherCustomer} {
 		mustInsert(ctx, t, store, bill)
 	}
 
 	mustFinalise(ctx, t, store, closeBill(t, closedLater, 0, 0))
 
-	for currency, want := range map[string]*feesv1.Bill{usd: overlapping, "GEL": otherCurrency} {
-		current, err := store.GetCurrentBill(ctx, customer, currency, now)
-		if err != nil {
-			t.Fatalf("GetCurrentBill(%s): %v", currency, err)
-		}
-
-		if current.GetId() != want.GetId() {
-			t.Errorf("GetCurrentBill(%s) = bill starting %s, want the open bill with the latest start, %s",
-				currency, current.GetPeriodStartAt().AsTime(), want.GetPeriodStartAt().AsTime())
-		}
+	current, err := store.GetCurrentBill(ctx, customer, now)
+	if err != nil {
+		t.Fatalf("GetCurrentBill: %v", err)
 	}
 
-	if _, err := store.GetCurrentBill(ctx, customer, "OMR", now); !errors.Is(err, repository.ErrNotFound) {
-		t.Errorf("GetCurrentBill in a currency with no bills: error = %v, want %v", err, repository.ErrNotFound)
+	if current.GetId() != overlapping.GetId() {
+		t.Errorf("GetCurrentBill = bill starting %s, want the open bill with the latest start, %s, whatever its "+
+			"currency", current.GetPeriodStartAt().AsTime(), overlapping.GetPeriodStartAt().AsTime())
+	}
+
+	if _, err := store.GetCurrentBill(ctx, "cust_3", now); !errors.Is(err, repository.ErrNotFound) {
+		t.Errorf("GetCurrentBill of a customer with no bills: error = %v, want %v", err, repository.ErrNotFound)
 	}
 }
 
@@ -258,12 +279,12 @@ func TestStore_GetCurrentBillDuringTheGracePeriod(t *testing.T) {
 
 	end := bill.GetPeriodEndAt().AsTime()
 
-	current, err := store.GetCurrentBill(ctx, customer, usd, end.Add(23*time.Hour))
+	current, err := store.GetCurrentBill(ctx, customer, end.Add(23*time.Hour))
 	if err != nil || current.GetId() != bill.GetId() {
 		t.Errorf("GetCurrentBill in the grace period = %v, %v; want the bill, which still accepts fees", current, err)
 	}
 
-	if _, err := store.GetCurrentBill(ctx, customer, usd, end.Add(24*time.Hour)); !errors.Is(err, repository.ErrNotFound) {
+	if _, err := store.GetCurrentBill(ctx, customer, end.Add(24*time.Hour)); !errors.Is(err, repository.ErrNotFound) {
 		t.Errorf("GetCurrentBill once the grace period has run out: error = %v, want %v", err, repository.ErrNotFound)
 	}
 
@@ -271,7 +292,7 @@ func TestStore_GetCurrentBillDuringTheGracePeriod(t *testing.T) {
 	next := openBill(t, customer, end, usd)
 	mustInsert(ctx, t, store, next)
 
-	current, err = store.GetCurrentBill(ctx, customer, usd, end.Add(time.Hour))
+	current, err = store.GetCurrentBill(ctx, customer, end.Add(time.Hour))
 	if err != nil || current.GetId() != next.GetId() {
 		t.Errorf("GetCurrentBill with the next period's bill open = %v, %v; want the next bill", current, err)
 	}
@@ -535,6 +556,8 @@ func lineItem(t *testing.T, bill *feesv1.Bill, key string, minorUnits int64) *fe
 		IdempotencyKey: key,
 		Description:    "Fee " + key,
 		Amount:         usdAmount(t, minorUnits),
+		OriginalAmount: usdAmount(t, minorUnits),
+		ExchangeRate:   "1",
 		CreatedAt:      timestamppb.New(bill.GetPeriodStartAt().AsTime().Add(time.Hour)),
 	}
 }

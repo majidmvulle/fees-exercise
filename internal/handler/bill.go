@@ -43,7 +43,7 @@ type billWorkflows interface {
 // billStore reads stored bills.
 type billStore interface {
 	GetBill(ctx context.Context, billID string) (*feesv1.Bill, error)
-	GetCurrentBill(ctx context.Context, customerID, currencyCode string, now time.Time) (*feesv1.Bill, error)
+	GetCurrentBill(ctx context.Context, customerID string, now time.Time) (*feesv1.Bill, error)
 	ListBills(ctx context.Context, request *feesv1.ListBillsRequest) (*feesv1.ListBillsResponse, error)
 	ListBillLineItems(
 		ctx context.Context, request *feesv1.ListBillLineItemsRequest,
@@ -66,8 +66,8 @@ func NewBillHandler(
 	return &BillHandler{workflows: workflows, store: store, settings: settings, now: now}
 }
 
-// CreateBill opens a customer's bill for a calendar month, or returns the bill already open for the same customer,
-// currency and month. A repeat of the request is answered with the existing bill; a request that conflicts with it
+// CreateBill opens a customer's bill for a calendar month, or returns the bill already open for the same customer
+// and month. A repeat of the request is answered with the existing bill; a request that conflicts with it
 // is ALREADY_EXISTS.
 func (h *BillHandler) CreateBill(
 	ctx context.Context, request *feesv1.CreateBillRequest,
@@ -132,14 +132,14 @@ func (h *BillHandler) GetBill(ctx context.Context, request *feesv1.GetBillReques
 	return &feesv1.GetBillResponse{Bill: bill}, nil
 }
 
-// GetCurrentBill returns the customer's open bill in a currency whose period contains the current time.
+// GetCurrentBill returns the customer's open bill whose period contains the current time.
 func (h *BillHandler) GetCurrentBill(
 	ctx context.Context, request *feesv1.GetCurrentBillRequest,
 ) (*feesv1.GetCurrentBillResponse, error) {
-	bill, err := h.store.GetCurrentBill(ctx, request.GetCustomerId(), request.GetCurrencyCode(), h.now())
+	bill, err := h.store.GetCurrentBill(ctx, request.GetCustomerId(), h.now())
 	if errors.Is(err, repository.ErrNotFound) {
-		return nil, newError(connect.CodeNotFound, ReasonBillNotFound, "the customer has no open bill in that currency now",
-			map[string]string{"customer_id": request.GetCustomerId(), "currency_code": request.GetCurrencyCode()})
+		return nil, newError(connect.CodeNotFound, ReasonBillNotFound, "the customer has no open bill now",
+			map[string]string{"customer_id": request.GetCustomerId()})
 	}
 
 	if err != nil {
@@ -220,8 +220,6 @@ func (h *BillHandler) CloseBill(
 func (h *BillHandler) newBill(
 	request *feesv1.CreateBillRequest, periodStart time.Time, settings Settings,
 ) *feesv1.Bill {
-	customerID, currencyCode := request.GetCustomerId(), request.GetCurrencyCode()
-
 	grace := request.GetCloseGracePeriod()
 	if grace == nil {
 		grace = durationpb.New(settings.DefaultCloseGracePeriod)
@@ -231,7 +229,7 @@ func (h *BillHandler) newBill(
 	total, _ := money.FromMinorUnits(0, request.GetCurrencyCode())
 
 	return &feesv1.Bill{
-		Id:               workflow.BillID(customerID, currencyCode, periodStart),
+		Id:               workflow.BillID(request.GetCustomerId(), periodStart),
 		CustomerId:       request.GetCustomerId(),
 		CurrencyCode:     request.GetCurrencyCode(),
 		Status:           feesv1.BillStatus_BILL_STATUS_OPEN,
@@ -275,16 +273,22 @@ func (h *BillHandler) notRunning(ctx context.Context, billID string, ifClosed *c
 }
 
 // existingBill answers a CreateBill for a bill that already exists: with the bill if the request matches it, or
-// ALREADY_EXISTS if it asks for a different grace period. A request without a grace period matches any.
+// ALREADY_EXISTS if it asks for a different currency or grace period. A request without a grace period matches any.
 func existingBill(
 	request *feesv1.CreateBillRequest, existing, wanted *feesv1.Bill,
 ) (*feesv1.CreateBillResponse, error) {
+	if existing.GetCurrencyCode() != wanted.GetCurrencyCode() {
+		return nil, newError(connect.CodeAlreadyExists, ReasonBillExists,
+			"the customer's bill for this month is already in another currency",
+			map[string]string{metadataBillID: existing.GetId(), "currency_code": existing.GetCurrencyCode()})
+	}
+
 	sameGrace := request.GetCloseGracePeriod() == nil ||
 		proto.Equal(existing.GetCloseGracePeriod(), wanted.GetCloseGracePeriod())
 
 	if !sameGrace {
 		return nil, newError(connect.CodeAlreadyExists, ReasonBillExists,
-			"a bill with another grace period already exists for this customer, currency and month",
+			"the customer's bill for this month already has another grace period",
 			map[string]string{metadataBillID: existing.GetId()})
 	}
 

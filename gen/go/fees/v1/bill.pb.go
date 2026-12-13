@@ -189,14 +189,15 @@ func (CloseReason) EnumDescriptor() ([]byte, []int) {
 	return file_fees_v1_bill_proto_rawDescGZIP(), []int{2}
 }
 
-// Bill accrues one customer's fees for one calendar month (in UTC), in one currency.
+// Bill accrues one customer's fees for one calendar month (in UTC). Fees may be in any supported currency; each is
+// converted into the bill's currency when it is added, so the total is in one currency.
 type Bill struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// id is a UUIDv5 derived from customer_id, currency_code and period_start_at.
+	// id is a UUIDv5 derived from customer_id and period_start_at: a customer has one bill per month.
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// customer_id identifies the billed customer in the calling system.
 	CustomerId string `protobuf:"bytes,2,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
-	// currency_code is the ISO 4217 code every line item on the bill must use: GEL, USD or OMR.
+	// currency_code is the ISO 4217 currency the bill is totalled and charged in: GEL, USD or OMR.
 	CurrencyCode string `protobuf:"bytes,3,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
 	// status is the bill's lifecycle state: open or closed.
 	Status BillStatus `protobuf:"varint,4,opt,name=status,proto3,enum=fees.v1.BillStatus" json:"status,omitempty"`
@@ -363,12 +364,20 @@ type LineItem struct {
 	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	// description says what the fee is for.
 	Description string `protobuf:"bytes,4,opt,name=description,proto3" json:"description,omitempty"`
-	// amount is the fee, positive, in the bill's currency.
+	// amount is the fee in the bill's currency: original_amount converted at exchange_rate, rounded half to even to
+	// the currency's minor unit. The bill's total is the sum of these amounts.
 	Amount *money.Money `protobuf:"bytes,5,opt,name=amount,proto3" json:"amount,omitempty"`
 	// created_at is when the line item was accepted.
-	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// original_amount is the fee as it was submitted, in its own currency.
+	OriginalAmount *money.Money `protobuf:"bytes,7,opt,name=original_amount,json=originalAmount,proto3" json:"original_amount,omitempty"`
+	// exchange_rate is how many units of the bill's currency one unit of original_amount's currency was worth, as a
+	// decimal string; "1" when the fee was already in the bill's currency.
+	ExchangeRate string `protobuf:"bytes,8,opt,name=exchange_rate,json=exchangeRate,proto3" json:"exchange_rate,omitempty"`
+	// exchange_rate_at is when the provider published exchange_rate; unset when no conversion was needed.
+	ExchangeRateAt *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=exchange_rate_at,json=exchangeRateAt,proto3" json:"exchange_rate_at,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *LineItem) Reset() {
@@ -443,6 +452,27 @@ func (x *LineItem) GetCreatedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *LineItem) GetOriginalAmount() *money.Money {
+	if x != nil {
+		return x.OriginalAmount
+	}
+	return nil
+}
+
+func (x *LineItem) GetExchangeRate() string {
+	if x != nil {
+		return x.ExchangeRate
+	}
+	return ""
+}
+
+func (x *LineItem) GetExchangeRateAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExchangeRateAt
+	}
+	return nil
+}
+
 var File_fees_v1_bill_proto protoreflect.FileDescriptor
 
 const file_fees_v1_bill_proto_rawDesc = "" +
@@ -465,7 +495,7 @@ const file_fees_v1_bill_proto_rawDesc = "" +
 	"created_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x127\n" +
 	"\tclosed_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\bclosedAt\x12:\n" +
 	"\rcharge_status\x18\r \x01(\x0e2\x15.fees.v1.ChargeStatusR\fchargeStatus\x12J\n" +
-	"\x13charge_completed_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x11chargeCompletedAt\"\xe5\x01\n" +
+	"\x13charge_completed_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\x11chargeCompletedAt\"\x8d\x03\n" +
 	"\bLineItem\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\abill_id\x18\x02 \x01(\tR\x06billId\x12'\n" +
@@ -473,7 +503,10 @@ const file_fees_v1_bill_proto_rawDesc = "" +
 	"\vdescription\x18\x04 \x01(\tR\vdescription\x12*\n" +
 	"\x06amount\x18\x05 \x01(\v2\x12.google.type.MoneyR\x06amount\x129\n" +
 	"\n" +
-	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt*m\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12;\n" +
+	"\x0foriginal_amount\x18\a \x01(\v2\x12.google.type.MoneyR\x0eoriginalAmount\x12#\n" +
+	"\rexchange_rate\x18\b \x01(\tR\fexchangeRate\x12D\n" +
+	"\x10exchange_rate_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x0eexchangeRateAt*m\n" +
 	"\n" +
 	"BillStatus\x12\x1b\n" +
 	"\x17BILL_STATUS_UNSPECIFIED\x10\x00\x12\x1e\n" +
@@ -529,11 +562,13 @@ var file_fees_v1_bill_proto_depIdxs = []int32{
 	5,  // 9: fees.v1.Bill.charge_completed_at:type_name -> google.protobuf.Timestamp
 	7,  // 10: fees.v1.LineItem.amount:type_name -> google.type.Money
 	5,  // 11: fees.v1.LineItem.created_at:type_name -> google.protobuf.Timestamp
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	7,  // 12: fees.v1.LineItem.original_amount:type_name -> google.type.Money
+	5,  // 13: fees.v1.LineItem.exchange_rate_at:type_name -> google.protobuf.Timestamp
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_fees_v1_bill_proto_init() }

@@ -127,18 +127,18 @@ func (mr *MockBillStoreMockRecorder) GetBill(ctx, billID any) *gomock.Call {
 }
 
 // GetCurrentBill mocks base method.
-func (m *MockBillStore) GetCurrentBill(ctx context.Context, customerID, currencyCode string, now time.Time) (*feesv1.Bill, error) {
+func (m *MockBillStore) GetCurrentBill(ctx context.Context, customerID string, now time.Time) (*feesv1.Bill, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetCurrentBill", ctx, customerID, currencyCode, now)
+	ret := m.ctrl.Call(m, "GetCurrentBill", ctx, customerID, now)
 	ret0, _ := ret[0].(*feesv1.Bill)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetCurrentBill indicates an expected call of GetCurrentBill.
-func (mr *MockBillStoreMockRecorder) GetCurrentBill(ctx, customerID, currencyCode, now any) *gomock.Call {
+func (mr *MockBillStoreMockRecorder) GetCurrentBill(ctx, customerID, now any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCurrentBill", reflect.TypeOf((*MockBillStore)(nil).GetCurrentBill), ctx, customerID, currencyCode, now)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCurrentBill", reflect.TypeOf((*MockBillStore)(nil).GetCurrentBill), ctx, customerID, now)
 }
 
 // ListBillLineItems mocks base method.

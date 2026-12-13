@@ -61,22 +61,12 @@ func TestNewMux_GetCurrentBillREST(t *testing.T) {
 	t.Parallel()
 
 	billService, srv := newTestServer(t)
-	want := &feesv1.GetCurrentBillRequest{CustomerId: customerID, CurrencyCode: "USD"}
+	want := &feesv1.GetCurrentBillRequest{CustomerId: customerID}
 	billService.EXPECT().GetCurrentBill(gomock.Any(), protoEq(want)).Return(&feesv1.GetCurrentBillResponse{}, nil)
-
-	status, _ := doREST(t, srv, http.MethodGet, "/v1/customers/"+customerID+"/bills:current?currency_code=USD", "")
-
-	assertStatus(t, http.StatusOK, status)
-}
-
-func TestNewMux_GetCurrentBillRequiresACurrency(t *testing.T) {
-	t.Parallel()
-
-	_, srv := newTestServer(t)
 
 	status, _ := doREST(t, srv, http.MethodGet, "/v1/customers/"+customerID+"/bills:current", "")
 
-	assertStatus(t, http.StatusBadRequest, status)
+	assertStatus(t, http.StatusOK, status)
 }
 
 func TestNewMux_ListBillsREST(t *testing.T) {
