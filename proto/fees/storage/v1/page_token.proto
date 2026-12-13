@@ -19,4 +19,9 @@ message PageToken {
   google.protobuf.Timestamp after_time = 3;
   // after_id is the ID of the last row on the previous page, the second sort key.
   string after_id = 4;
+  // running_page_token continues a bill listing through the bills whose workflows are still running, as Temporal's
+  // visibility issued it. Bill listings return those bills first, then the stored ones.
+  bytes running_page_token = 5;
+  // stored is true when a bill listing has finished the running bills and the next page starts the stored ones.
+  bool stored = 6;
 }

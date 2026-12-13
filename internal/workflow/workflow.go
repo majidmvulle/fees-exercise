@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
@@ -19,27 +21,31 @@ import (
 // activities is only used to name activity methods; the worker registers the real instance.
 var activities *Activities
 
-// billRun is one run of the workflow: the bill, its line items and what has been asked of it. Only the workflow's
-// own goroutines touch it, one at a time, so it needs no locking beyond the mutex that orders storage writes.
+// billRun is the workflow's state: the bill, its line items and what has been asked of it. While the bill is open
+// this is the only copy of it. Only the workflow's own goroutines touch it, one at a time, and none yields between
+// reading and changing it, so it needs no locking.
 type billRun struct {
 	bill        *feesv1.Bill
 	limits      *workflowv1.Limits
 	lineItems   []*feesv1.LineItem
 	byKey       map[string]int // Idempotency key to index into lineItems.
-	recorded    bool
+	initialised bool
 	itemsBytes  int64 // Upper bound of the line items' encoded size; see lineItemSizeBound.
 	closeReason feesv1.CloseReason
-	storage     workflow.Mutex
-	closeSignal workflow.ReceiveChannel
 }
 
-// BillWorkflow owns one bill from creation until it is closed and charged.
+// BillWorkflow owns one bill from creation until it is closed, charged and stored.
 //
-// While the bill is open it accepts line items through the AddLineItem Update, storing each before acknowledging
-// it. It closes on the first of a Close signal or a timer at the end of the period plus the grace period, waits for
-// line items already accepted, stores the final invoice, charges the total and stores the outcome.
+// While the bill is open it accepts line items through the AddLineItem Update and answers reads through Queries;
+// nothing is stored outside Temporal. It closes on the first of a Close signal or a timer at the end of the period
+// plus the grace period, waits for line items already accepted, charges the total, and finally stores the bill and its
+// line items in Postgres, where the API reads it once the workflow has finished.
 func BillWorkflow(ctx workflow.Context, input *workflowv1.BillWorkflowInput) (*feesv1.Bill, error) {
-	run := newBillRun(ctx, input)
+	run := &billRun{
+		bill:   proto.CloneOf(input.GetBill()),
+		limits: limitsWithDefaults(input.GetLimits()),
+		byKey:  make(map[string]int),
+	}
 
 	if err := run.registerHandlers(ctx); err != nil {
 		return nil, err
@@ -47,10 +53,7 @@ func BillWorkflow(ctx workflow.Context, input *workflowv1.BillWorkflowInput) (*f
 
 	run.watchCloseTriggers(ctx)
 
-	err := workflow.Await(ctx, func() bool {
-		return run.closing() || workflow.GetInfo(ctx).GetContinueAsNewSuggested()
-	})
-	if err != nil {
+	if err := workflow.Await(ctx, run.closing); err != nil {
 		return nil, fmt.Errorf("waiting for the bill to close: %w", err)
 	}
 
@@ -58,39 +61,10 @@ func BillWorkflow(ctx workflow.Context, input *workflowv1.BillWorkflowInput) (*f
 		return nil, fmt.Errorf("waiting for accepted line items: %w", err)
 	}
 
-	// A Close signal can arrive in the same moment as the continue-as-new suggestion, before the goroutine reading
-	// signals has run. Continuing as new would drop it, though its sender was told it was delivered.
-	run.drainCloseSignals()
-
-	if !run.closing() {
-		return nil, workflow.NewContinueAsNewError(ctx, BillWorkflow, run.continuationInput())
-	}
-
 	return run.close(ctx)
 }
 
-// newBillRun rebuilds a run's state from its input, which is a new bill or one carried over by continue-as-new.
-func newBillRun(ctx workflow.Context, input *workflowv1.BillWorkflowInput) *billRun {
-	run := &billRun{
-		bill:      proto.CloneOf(input.GetBill()),
-		limits:    limitsWithDefaults(input.GetLimits()),
-		lineItems: input.GetLineItems(),
-		byKey:     make(map[string]int, len(input.GetLineItems())),
-		recorded:  input.GetRecorded(),
-		storage:   workflow.NewMutex(ctx),
-		// Read by watchCloseTriggers, and drained before continuing as new.
-		closeSignal: workflow.GetSignalChannel(ctx, SignalClose),
-	}
-
-	for i, item := range run.lineItems {
-		run.byKey[item.GetIdempotencyKey()] = i
-		run.itemsBytes += lineItemSizeBound(item.GetIdempotencyKey(), item.GetDescription())
-	}
-
-	return run
-}
-
-// registerHandlers registers the Initialise and AddLineItem Updates and the bill Query.
+// registerHandlers registers the Initialise and AddLineItem Updates and the Queries.
 func (r *billRun) registerHandlers(ctx workflow.Context) error {
 	if err := workflow.SetUpdateHandler(ctx, UpdateInitialise, r.initialise); err != nil {
 		return fmt.Errorf("registering %s: %w", UpdateInitialise, err)
@@ -108,13 +82,18 @@ func (r *billRun) registerHandlers(ctx workflow.Context) error {
 		return fmt.Errorf("registering %s: %w", QueryBill, err)
 	}
 
+	if err := workflow.SetQueryHandler(ctx, QueryLineItems, r.lineItemsPage); err != nil {
+		return fmt.Errorf("registering %s: %w", QueryLineItems, err)
+	}
+
 	return nil
 }
 
 // watchCloseTriggers requests a close on the first Close signal or when the bill's close time arrives.
 func (r *billRun) watchCloseTriggers(ctx workflow.Context) {
 	workflow.Go(ctx, func(ctx workflow.Context) {
-		for r.closeSignal.Receive(ctx, nil) {
+		closeSignal := workflow.GetSignalChannel(ctx, SignalClose)
+		for closeSignal.Receive(ctx, nil) {
 			r.requestClose(feesv1.CloseReason_CLOSE_REASON_REQUESTED)
 		}
 	})
@@ -135,13 +114,6 @@ func (r *billRun) watchCloseTriggers(ctx workflow.Context) {
 	})
 }
 
-// drainCloseSignals takes any Close signal not yet read and requests the close.
-func (r *billRun) drainCloseSignals() {
-	for r.closeSignal.ReceiveAsync(nil) {
-		r.requestClose(feesv1.CloseReason_CLOSE_REASON_REQUESTED)
-	}
-}
-
 // requestClose records why the bill closes. The first trigger wins; later ones change nothing.
 func (r *billRun) requestClose(reason feesv1.CloseReason) {
 	if !r.closing() {
@@ -154,35 +126,18 @@ func (r *billRun) closing() bool {
 	return r.closeReason != feesv1.CloseReason_CLOSE_REASON_UNSPECIFIED
 }
 
-// initialise stores the bill the first time it runs and reports whether this call stored it.
-func (r *billRun) initialise(ctx workflow.Context) (*workflowv1.InitialiseResult, error) {
-	if err := r.storage.Lock(ctx); err != nil {
-		return nil, fmt.Errorf("waiting to store the bill: %w", err)
-	}
-	defer r.storage.Unlock()
+// initialise returns the bill, and whether this is the first Initialise: the one the workflow was started with.
+func (r *billRun) initialise(workflow.Context) (*workflowv1.InitialiseResult, error) {
+	created := !r.initialised
+	r.initialised = true
 
-	if r.recorded {
-		return &workflowv1.InitialiseResult{Bill: proto.CloneOf(r.bill), Created: false}, nil
-	}
-
-	activityCtx := workflow.WithActivityOptions(ctx, storageActivityOptions())
-	if err := workflow.ExecuteActivity(activityCtx, activities.RecordBill, r.bill).Get(ctx, nil); err != nil {
-		return nil, temporal.NewApplicationErrorWithCause("storing the bill failed", ErrorTypeStorageUnavailable, err)
-	}
-
-	r.recorded = true
-
-	return &workflowv1.InitialiseResult{Bill: proto.CloneOf(r.bill), Created: true}, nil
+	return &workflowv1.InitialiseResult{Bill: proto.CloneOf(r.bill), Created: created}, nil
 }
 
-// validateAddLineItem decides whether to accept a line item before anything is stored. It runs before the handler
-// and must not change state. A rejection here leaves nothing in the workflow's history, so a new check needs no
-// workflow.GetVersion: replay never runs validators for Updates the history shows as accepted.
+// validateAddLineItem decides whether to accept a line item. It runs before the handler and must not change state. A
+// rejection here leaves nothing in the workflow's history, so a new check needs no workflow.GetVersion: replay never
+// runs validators for Updates the history shows as accepted.
 func (r *billRun) validateAddLineItem(ctx workflow.Context, request *feesv1.AddLineItemRequest) error {
-	if !r.recorded {
-		return temporal.NewApplicationError("the bill is still being created", ErrorTypeBillNotReady)
-	}
-
 	if _, duplicate, err := r.checkLineItem(request); duplicate || err != nil {
 		return err
 	}
@@ -198,9 +153,7 @@ func (r *billRun) validateAddLineItem(ctx workflow.Context, request *feesv1.AddL
 	return nil
 }
 
-// addLineItem converts an accepted line item into the bill's currency, stores it, then adds it to the bill. Storing
-// first means a failed write leaves nothing to undo, and no reader of the workflow sees an item that might not
-// persist.
+// addLineItem converts an accepted line item into the bill's currency and adds it to the bill.
 func (r *billRun) addLineItem(
 	ctx workflow.Context, request *feesv1.AddLineItemRequest,
 ) (*feesv1.AddLineItemResponse, error) {
@@ -210,20 +163,15 @@ func (r *billRun) addLineItem(
 		return r.duplicateResponse(index, err)
 	}
 
-	// Converted before taking the storage lock, so a slow rates provider does not hold up the bill's other line
-	// items. Fees already in the bill's currency run no activity, which keeps their history what it always was.
+	// Fees already in the bill's currency run no activity, so they are added without yielding.
 	item, err := r.newLineItem(ctx, request)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := r.storage.Lock(ctx); err != nil {
-		return nil, fmt.Errorf("waiting to store the line item: %w", err)
-	}
-	defer r.storage.Unlock()
-
-	// Earlier line items may have been added while this one waited for the lock, so check it again. A close that
-	// arrived meanwhile does not reject it: the validator already accepted it.
+	// Other line items may have been added while a conversion ran, so check this one again. Nothing below yields, so
+	// no other handler runs between this check and the change. A close that arrived meanwhile does not reject the
+	// item: the validator already accepted it.
 	index, duplicate, err := r.checkLineItem(request)
 	if err != nil {
 		return nil, err
@@ -240,19 +188,16 @@ func (r *billRun) addLineItem(
 
 	item.Id = newLineItemID(ctx)
 	item.CreatedAt = timestamppb.New(workflow.Now(ctx))
-	input := &workflowv1.RecordLineItemInput{LineItem: item, Total: total, LineItemCount: r.bill.GetLineItemCount() + 1}
-
-	activityCtx := workflow.WithActivityOptions(ctx, storageActivityOptions())
-	if err := workflow.ExecuteActivity(activityCtx, activities.RecordLineItem, input).Get(ctx, nil); err != nil {
-		return nil, temporal.NewApplicationErrorWithCause("storing the line item failed",
-			ErrorTypeStorageUnavailable, err)
-	}
 
 	r.byKey[item.GetIdempotencyKey()] = len(r.lineItems)
 	r.lineItems = append(r.lineItems, item)
 	r.itemsBytes += lineItemSizeBound(item.GetIdempotencyKey(), item.GetDescription())
 	r.bill.Total = total
-	r.bill.LineItemCount = input.GetLineItemCount()
+	r.bill.LineItemCount++
+
+	if err := r.publish(ctx); err != nil {
+		return nil, err
+	}
 
 	return r.lineItemResponse(item), nil
 }
@@ -275,7 +220,7 @@ func (r *billRun) newLineItem(ctx workflow.Context, request *feesv1.AddLineItemR
 	}
 
 	input := &workflowv1.ConvertAmountInput{Amount: request.GetAmount(), CurrencyCode: r.bill.GetCurrencyCode()}
-	activityCtx := workflow.WithActivityOptions(ctx, storageActivityOptions())
+	activityCtx := workflow.WithActivityOptions(ctx, conversionActivityOptions())
 
 	var converted workflowv1.ConvertAmountResult
 	if err := workflow.ExecuteActivity(activityCtx, activities.ConvertAmount, input).Get(ctx, &converted); err != nil {
@@ -370,34 +315,35 @@ func submittedAmount(item *feesv1.LineItem) *moneypb.Money {
 	return item.GetAmount()
 }
 
-// close freezes the bill, stores the invoice, charges the total and stores the outcome. Every step is retried
-// until it succeeds except the charge, which gives up after the charge retry window.
+// close freezes the bill, charges the total and stores the finished bill. Storing is retried until it succeeds; the
+// charge gives up after the charge retry window.
 func (r *billRun) close(ctx workflow.Context) (*feesv1.Bill, error) {
-	durableCtx := workflow.WithActivityOptions(ctx, durableActivityOptions())
-
-	if !r.recorded {
-		if err := workflow.ExecuteActivity(durableCtx, activities.RecordBill, r.bill).Get(ctx, nil); err != nil {
-			return nil, fmt.Errorf("storing the bill: %w", err)
-		}
-
-		r.recorded = true
-	}
-
 	r.bill.Status = feesv1.BillStatus_BILL_STATUS_CLOSED
 	r.bill.CloseReason = r.closeReason
 	r.bill.ClosedAt = timestamppb.New(workflow.Now(ctx))
 	r.bill.ChargeStatus = feesv1.ChargeStatus_CHARGE_STATUS_PENDING
 
-	finalise := &workflowv1.FinaliseBillInput{Bill: r.bill, LineItemIds: r.lineItemIDs()}
-	if err := workflow.ExecuteActivity(durableCtx, activities.FinaliseBill, finalise).Get(ctx, nil); err != nil {
-		return nil, fmt.Errorf("finalising the bill: %w", err)
+	closed := SearchAttributeBillStatus.ValueSet(statusKey(r.bill))
+	if err := workflow.UpsertTypedSearchAttributes(ctx, closed); err != nil {
+		return nil, fmt.Errorf("marking the bill closed in visibility: %w", err)
+	}
+
+	if err := r.publish(ctx); err != nil {
+		return nil, err
 	}
 
 	r.bill.ChargeStatus = r.charge(ctx)
 	r.bill.ChargeCompletedAt = timestamppb.New(workflow.Now(ctx))
 
-	if err := workflow.ExecuteActivity(durableCtx, activities.RecordBillCharge, r.bill).Get(ctx, nil); err != nil {
-		return nil, fmt.Errorf("storing the charge outcome: %w", err)
+	if err := r.publish(ctx); err != nil {
+		return nil, err
+	}
+
+	storeCtx := workflow.WithActivityOptions(ctx, durableActivityOptions())
+	store := &workflowv1.StoreBillInput{Bill: r.bill, LineItems: r.lineItems}
+
+	if err := workflow.ExecuteActivity(storeCtx, activities.StoreBill, store).Get(ctx, nil); err != nil {
+		return nil, fmt.Errorf("storing the finished bill: %w", err)
 	}
 
 	return proto.CloneOf(r.bill), nil
@@ -423,29 +369,61 @@ func (r *billRun) charge(ctx workflow.Context) feesv1.ChargeStatus {
 	return feesv1.ChargeStatus_CHARGE_STATUS_FAILED
 }
 
+// publish copies the bill into the workflow's memo, where ListBills reads bills that are still running without
+// asking each workflow.
+func (r *billRun) publish(ctx workflow.Context) error {
+	if err := workflow.UpsertMemo(ctx, map[string]any{MemoBill: proto.CloneOf(r.bill)}); err != nil {
+		return fmt.Errorf("publishing the bill: %w", err)
+	}
+
+	return nil
+}
+
+// lineItemsPage answers the LineItems Query: the line items after the query's position, ordered by created_at, then
+// ID, as the stored line items are listed, so a listing can continue in Postgres once the bill is stored there.
+func (r *billRun) lineItemsPage(query *workflowv1.LineItemsQuery) (*workflowv1.LineItemsPage, error) {
+	after := func(item *feesv1.LineItem) bool {
+		if query.GetAfterTime() == nil {
+			return true
+		}
+
+		if byTime := item.GetCreatedAt().AsTime().Compare(query.GetAfterTime().AsTime()); byTime != 0 {
+			return byTime > 0
+		}
+
+		return item.GetId() > query.GetAfterId()
+	}
+
+	var page []*feesv1.LineItem
+
+	for _, item := range r.lineItems {
+		if after(item) {
+			page = append(page, item)
+		}
+	}
+
+	slices.SortStableFunc(page, func(a, b *feesv1.LineItem) int {
+		return cmp.Or(a.GetCreatedAt().AsTime().Compare(b.GetCreatedAt().AsTime()), cmp.Compare(a.GetId(), b.GetId()))
+	})
+
+	size := int(query.GetPageSize())
+	more := len(page) > size
+
+	if more {
+		page = page[:size]
+	}
+
+	items := make([]*feesv1.LineItem, 0, len(page))
+	for _, item := range page {
+		items = append(items, proto.CloneOf(item))
+	}
+
+	return &workflowv1.LineItemsPage{LineItems: items, More: more}, nil
+}
+
 // lineItemResponse returns the line item and a copy of the bill as it stands, for an AddLineItem reply.
 func (r *billRun) lineItemResponse(item *feesv1.LineItem) *feesv1.AddLineItemResponse {
 	return &feesv1.AddLineItemResponse{LineItem: proto.CloneOf(item), Bill: proto.CloneOf(r.bill)}
-}
-
-// continuationInput carries the run's state into the next run.
-func (r *billRun) continuationInput() *workflowv1.BillWorkflowInput {
-	return &workflowv1.BillWorkflowInput{
-		Bill:      r.bill,
-		Limits:    r.limits,
-		LineItems: r.lineItems,
-		Recorded:  r.recorded,
-	}
-}
-
-// lineItemIDs returns the IDs of the bill's line items, in the order they were added.
-func (r *billRun) lineItemIDs() []string {
-	ids := make([]string, 0, len(r.lineItems))
-	for _, item := range r.lineItems {
-		ids = append(ids, item.GetId())
-	}
-
-	return ids
 }
 
 // newLineItemID returns a UUIDv7, recorded as a side effect so a replay reuses the same ID.

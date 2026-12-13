@@ -45,7 +45,7 @@ gRPC-Web through the `api` gateway.
               │  ◄──────────────────────────┘
               │ CloseBill signal  OR  timer at period_end + grace (first wins)
               ▼
-           CLOSED   (items frozen, total fixed, invoice persisted to Postgres)
+           CLOSED   (items frozen, total fixed)
 
 charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the outcome:
 
@@ -54,6 +54,9 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
        ┌──────┴───────┐
        ▼              ▼
    SUCCEEDED        FAILED      (charge_completed_at records when, for either outcome)
+              │
+              ▼
+   invoice stored in Postgres; the workflow completes
 ```
 
 - **Lifecycle and payment are separate fields.** `status` is only OPEN or CLOSED, so "closed bills" in the brief means
@@ -68,8 +71,8 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - a month not yet started: `FAILED_PRECONDITION` (`PERIOD_NOT_STARTED`, HTTP 400);
   - a currency with no rate, or sub-minor precision: `INVALID_ARGUMENT` (HTTP 400);
   - no exchange rate to be had for a fee in another currency: `UNAVAILABLE` (`EXCHANGE_RATE_UNAVAILABLE`, HTTP 503);
-  - no worker available, or Postgres unreachable, before the deadline: `UNAVAILABLE` (HTTP 503), never a false
-    success. The client retries with the same idempotency key.
+  - no worker available before the deadline: `UNAVAILABLE` (HTTP 503), never a false success. The client retries with
+    the same idempotency key.
 - **Closing is a Temporal Signal: asynchronous.** The brief asks for signals ("signalling that the end of the month has
   been reached"). The API returns as soon as the signal is delivered (HTTP 202 over REST) and the invoice is read with GetBill. Charging is asynchronous anyway, so
   clients already read the bill to see `charge_status`.
@@ -170,119 +173,124 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
 
 ## 6. Workflow durability (Decided)
 
-- When `GetContinueAsNewSuggested()` is set, the workflow continues-as-new with its full state, so a busy bill never
-  hits the history limit. Before it does, it reads any Close signal still pending: a signal can arrive in the same
-  workflow task as the suggestion, and continuing as new would drop it.
-  - Known gap: the workflow waits for in-flight adds before continuing as new, and keeps accepting new ones meanwhile.
-    Under adds arriving back to back on one bill without pause, that wait may not end and the history keeps growing.
-    Pausing acceptance while continuing as new would fix it, at the cost of briefly rejecting adds.
+- **One run per bill, no continue-as-new.** A bill lives for one month plus its grace period and takes a bounded
+  number of fees, so its whole history fits in one run. Each add costs about 7 history events, or 13 for a fee in
+  another currency (measured on the dev server), against Temporal's limit of 51,200 events and its warning at 10,240.
+  - An earlier version continued as new when Temporal suggested it. That carried every line item through a 2 MB
+    payload, could drop a Close signal that arrived in the same workflow task, and could be held off indefinitely by a
+    steady stream of adds. Bounding the bill instead removes all three.
 - **Per-bill limits** are fixed into the workflow input at creation, like the grace period:
-  - `max_line_items_bytes` (default 1.5 MB): the workflow carries every line item through continue-as-new, and that
-    input must stay within Temporal's payload limit (2 MB). The workflow keeps an upper bound of its items' encoded
-    size, counting each character of text at the size ProtoJSON may write it (a control character as a six-byte
-    escape). The bound is computed, not measured, because ProtoJSON varies its whitespace from run to run and a
-    measured size could decide differently on replay.
-  - `max_line_items` (default 5,000): a plain count cap beside it.
+  - `max_line_items` (default 2,500): with conversions on every fee that is about 32,500 events, under the hard limit
+    with room for retries. A bill needing more fees per month is a reason to split it (by product, say), not to raise
+    the cap.
+  - `max_line_items_bytes` (default 1.5 MB): at close the workflow passes every line item to `StoreBill` in one
+    activity input, which must stay within Temporal's payload limit (2 MB). The workflow keeps an upper bound of its
+    items' encoded size, counting each character of text at the size ProtoJSON may write it (a control character as a
+    six-byte escape). The bound is computed, not measured, because ProtoJSON varies its whitespace from run to run and
+    a measured size could decide differently on replay.
   - Past either, AddLineItem fails with `TooManyLineItems` (`RESOURCE_EXHAUSTED`, HTTP 429).
   - `charge_retry_window` (default 2 minutes, short for demos): how long a failing charge is retried, with backoff up to
     10s between attempts, before the bill is marked `FAILED`. A declined payment fails at once.
 - Workflow code is deterministic: no `time.Now`, no map iteration order in output, and line items kept in a slice.
 - Activities:
-  - `RecordBill`: inserts the bill row, in the `Initialise` Update (or at close, for a bill never initialised).
-  - `ConvertAmount`: the exchange rate and converted amount for a fee in another currency (section 4).
-  - `RecordLineItem`: inserts the line item and the new bill total in one transaction (section 7).
-  - `FinaliseBill`: persists the frozen invoice at close.
+  - `ConvertAmount`: the exchange rate and converted amount for a fee in another currency (section 4). A caller is
+    waiting, so it gives up after three attempts and the Update fails with `EXCHANGE_RATE_UNAVAILABLE`.
   - `ChargeBill`: mocked payment provider, retried with backoff within the charge retry window. It is passed the
     whole bill; a real provider must use the bill ID as its idempotency key. The fake ignores it.
-  - `RecordBillCharge`: persists the charge outcome.
-- Retries: `RecordBill` and `RecordLineItem` have a caller waiting, so they give up after three attempts and the
-  Update fails with `StorageUnavailable` (`UNAVAILABLE`). That takes about a second when Postgres refuses at once, but
-  up to 15 seconds (three 5-second timeouts) when it hangs. That is longer than the API's `workflow_timeout` (10s),
-  so the client then gets `WORKFLOW_UNAVAILABLE` and the add may still be stored afterwards; a retry with the same
-  idempotency key returns it. `FinaliseBill` and `RecordBillCharge` have no caller waiting, so they retry until they
-  succeed.
+  - `StoreBill`: writes the finished bill, its line items and its lifecycle events to Postgres in one transaction. No
+    caller is waiting, so it retries without limit, backing off to one attempt a minute; the workflow completes only
+    after it has succeeded. Giving up would be worse: the bill has been charged, and once Temporal's retention deleted
+    the failed workflow the invoice would exist nowhere. A stuck store is made visible instead (Observability, below).
+- **Observability.** Both Temporal clients, the API's and the worker's, carry Temporal's OpenTelemetry interceptor,
+  recording through Encore's tracer, and send the SDK's metrics to Encore's meter (`workflow.Instrument`):
+  - Every workflow start, Update, Query and signal the API sends is a span, and the trace context travels in
+    Temporal's headers, so a request's trace continues into the workflow, its activities and their Postgres queries.
+  - Each `StoreBill` attempt is a `store_bill` span with the bill's ID and the attempt number, its error recorded.
+    From the sixth attempt, about a minute of failing, each failure is also logged as a warning with the trace's IDs.
+  - The SDK's `temporal_activity_execution_failed` counts every failed attempt by activity type. An alert on it for
+    `StoreBill` over several minutes is the page for a bill that can't be stored; the alert itself belongs to the
+    deployment's monitoring, not this repository.
 - **Versioning.** Bills stay open for a month or more, so a worker deployed mid-period replays histories its
   predecessor wrote. A change that makes the workflow decide differently goes behind `workflow.GetVersion`, and its
   old branch stays until no bill that started before it remains open. `TestBillWorkflow_ReplaysRecordedHistories`
   replays recorded histories (`internal/workflow/testdata/histories`) through the current code, so such a change
   fails CI if it isn't versioned.
+- **This change was not versioned.** The change that made Temporal the only store of open bills (section 7) replaced
+  every activity an open bill runs, so behind `GetVersion` the old branch would have been the whole old workflow. The
+  service had never been deployed, so no history of the old workflow exists outside tests: the workflow was replaced
+  in place and its recorded histories were recorded again. Once the service is deployed, a change like this needs
+  `GetVersion`, or a new workflow type registered beside the old one until the old type's bills have closed.
 
 ## 7. State and storage (Decided)
 
-Temporal decides; Postgres mirrors every acknowledged change synchronously. Temporal is the first-class store of bill
-state as the brief asks: it validates, orders, closes and charges. Postgres holds a copy that is never behind what a
-client has been told, and it is the permanent record after Temporal's retention deletes the closed workflow (1 day on
-the dev server).
+**A bill is in Temporal while it runs and in Postgres once it is finished.** The workflow is the only store of an open
+bill: it holds the bill and its line items, answers reads through a Query, and publishes the bill to Temporal's
+visibility store for listing. When the bill is closed and its charge has an outcome, the workflow writes the whole
+invoice to Postgres once, in one transaction, and then completes. Postgres is the permanent record after Temporal's
+retention deletes the finished workflow (1 day on the dev server).
 
-### Write path: CreateBill
+This is what the brief means by treating Temporal as a first-class store of state. An earlier version mirrored every
+change into Postgres before acknowledging it and served every read from there. That made each add wait on a Postgres
+transaction under a workflow mutex, made adds fail while Postgres was down, and needed orphan rows, a version guard on
+the total and a late-write check to keep the two stores in step. None of that is needed when only one store holds a
+bill at a time.
 
-CreateBill uses Temporal's Update-with-Start. It starts the workflow and waits on an `Initialise` Update that runs
-`RecordBill`, so the API replies only once the bill row exists. A GetBill straight after CreateBill never 404s.
+### Where each call goes
 
-The API reads Postgres first and answers from the stored bill if there is one. Without that check, a CreateBill after
-retention has deleted a closed bill's workflow would start a fresh workflow and reopen the bill. The reject-duplicate
-reuse policy covers the gap between the read and the start: a bill whose workflow finished in between is answered from
-storage too.
-
-### When the workflow is gone
-
-A closed bill's workflow finishes, and retention later deletes it. The API asks Postgres why a workflow isn't running:
-
-| Call | Bill stored and closed | No bill stored |
+| Call | Running workflow | Finished bill |
 | --- | --- | --- |
-| `CreateBill` | the stored bill, or 409 if the parameters differ | starts the workflow |
-| `AddLineItem` | `FAILED_PRECONDITION` (`BILL_CLOSED`) | `NOT_FOUND` |
-| `CloseBill` | success: closing a closed bill is a no-op | `NOT_FOUND` |
+| `CreateBill` | Update-with-Start runs the `Initialise` Update, which writes nothing; it says whether this call started the bill | the stored bill, or 409 if the parameters differ |
+| `AddLineItem` | the `AddLineItem` Update | `BILL_CLOSED` |
+| `CloseBill` | the `Close` signal | success: closing a closed bill is a no-op |
+| `GetBill` | the `Bill` Query | Postgres |
+| `ListBillLineItems` | the `LineItems` Query, paged | Postgres |
+| `GetCurrentBill` | the `Bill` Query on this month's bill, then last month's | (a finished bill takes no fees) |
+| `ListBills` | Temporal's visibility store, filtered by search attributes | Postgres |
 
-An open bill with no running workflow should not happen; it is logged and reported as `INTERNAL`.
+Reads look in Postgres first, then ask the workflow. A workflow that has finished in between answers `ErrNotRunning`
+(the Query is sent with `QUERY_REJECT_CONDITION_NOT_OPEN`), and the read looks in Postgres again, where the bill now
+is: the workflow completes only after `StoreBill` has committed. A bill in neither place does not exist.
+
+CreateBill reads Postgres first too. Without that check, a CreateBill after retention has deleted a finished bill's
+workflow would start a fresh one and reopen the bill. The reject-duplicate reuse policy covers the gap between the read
+and the start. For a month whose grace period is over the handler doesn't start a workflow; it returns the bill if one
+exists, held by a workflow still charging it or stored, and `INVALID_PERIOD` otherwise.
 
 ### Write path: AddLineItem
 
-1. The Update validator rejects a closed bill, a month not yet started or bad precision. Nothing is written.
+1. The Update validator rejects a closed bill, a month not yet started or bad precision. Nothing changes.
 2. A fee in another currency is converted by the `ConvertAmount` activity (section 4). A failure stops here, with
-   nothing written.
-3. The handler takes a workflow mutex, so line items for one bill are recorded strictly one at a time.
-4. It runs `RecordLineItem`, which in one Postgres transaction:
-   - upserts the item on `(bill_id, idempotency_key)`, replacing any row already stored under that key with the
-     workflow's version (see orphan rows below);
-   - sets the bill's total and line item count, guarded by `where line_item_count <= $new_count`. The count rises with
-     every accepted item, so it doubles as the version: no separate `version` column. Equal counts are allowed so the
-     workflow's write replaces an orphan's.
-5. Only after the activity succeeds does the handler add the item to the workflow state and reply.
+   nothing changed.
+3. The handler checks the limits and the idempotency key again (another add may have finished while it waited on the
+   conversion), adds the item to the workflow's state and replies.
 
-Why save first, then update the workflow:
+The item is durable once the Update completes: Temporal has written it to the workflow's history. A close signal that
+arrives while adds are in flight waits for them (`workflow.AllHandlersFinished`), so an accepted item is never left
+out of the invoice. Line item IDs are UUIDv7s generated in a `SideEffect`, so they replay identically.
 
-- **Failure leaves nothing to undo.** Temporal does not roll back workflow memory when an Update handler returns an
-  error. If the item were added first and the save then failed, the handler would have to remove it by hand.
-- **No phantom items.** A workflow Query, or the close path, never sees an item that might still fail to persist.
-- **Acceptance is still decided up front.** The validator has already accepted the item. A close signal that arrives
-  mid-save waits for in-flight handlers (`workflow.AllHandlersFinished`), so it cannot slip between the save and the
-  in-memory add.
+### Listing open bills
 
-The activity retries briefly. If Postgres stays unreachable, the Update fails with `UNAVAILABLE` (503) and the workflow
-state is unchanged. The client retries with the same idempotency key, and the upsert rewrites the same row.
+The workflow sets three keyword search attributes when it starts, `CustomerId`, `CurrencyCode` and `BillStatus`, and
+updates `BillStatus` when it closes. It also keeps the bill, with its running total and count, in the workflow's memo,
+updated after every add, close and charge. ListBills asks visibility for running `Bill` workflows matching the
+filters and decodes each bill from its memo, so it needs no Query per bill. The search attributes must be registered
+on the server: `make temporal` does so for the dev server.
+
+A listing returns the running bills first, most recently started first, then the finished ones from Postgres, newest
+period first. Its page token records which part it has reached: Temporal's own page token for the running part, a
+keyset position for the stored part, or a flag for the start of the stored part. A `status = OPEN` filter skips
+Postgres, which holds no open bills.
 
 ### Trade-offs
 
-- **Latency:** every add costs one Postgres transaction before it is acknowledged, and adds to one bill are recorded
-  strictly one at a time (the workflow mutex), so one bill's throughput is bounded by that round trip.
-- **Availability:** adds fail while Postgres is down, by design. A fee is never acknowledged unless it is durably
-  recorded and listable. Closing and the backstop timer don't depend on Postgres being up at that moment: `FinaliseBill`
-  is retried until it succeeds.
-- **Orphan rows:** a row can be committed while the activity's reply is lost and the Update then fails. If the client
-  never retries, Postgres holds an item the workflow doesn't. At close, `FinaliseBill` is given the IDs of the
-  workflow's items, stores the workflow's total and count, and deletes every row not in that set, so the invoice always
-  equals the workflow. Before close, such a row can appear in reads, and the stored total can include it.
-  - A `RecordLineItem` attempt can also commit after Temporal has given up on it, even after the bill is closed. Its
-    transaction locks the bill row and refuses a closed bill (`ErrBillClosed`), so a late write never changes an
-    invoice.
-  - If the client does retry, the workflow gives the item a new ID. The upsert must replace the orphan with that
-    version: if it kept the old row, `FinaliseBill` would delete the real item as an orphan.
-
-### Read path
-
-All reads (GetBill, GetCurrentBill, ListBills, ListBillLineItems) come from Postgres. Every acknowledged change is
-already there, so there is no projection lag. The workflow Query stays available for debugging.
+- **Visibility is eventually consistent.** A bill created a moment ago may be missing from ListBills, and one that has
+  just been stored may show in both parts of one listing until its workflow's completion reaches visibility. GetBill
+  and GetCurrentBill use Queries and are always current.
+- **Reads of open bills need a worker.** A Query is answered by a worker, so with no worker running, GetBill on an open
+  bill is `WORKFLOW_UNAVAILABLE`, as AddLineItem already was. Finished bills are still read from Postgres.
+- **Postgres is needed only at close.** Adds and reads of open bills keep working while Postgres is down; a bill that
+  closes meanwhile waits, charged, until `StoreBill` succeeds.
+- **The line item limit is lower** than when the workflow continued as new (2,500 rather than 5,000); see section 6.
 
 ### Database access (Decided)
 
@@ -311,24 +319,29 @@ provisions that database in Docker, so `make test` and CI run the whole suite th
 - SQL is written in lowercase, keywords and types included, in migrations and in Go.
 - Money is `bigint` minor units plus `currency_code`; timestamps are `timestamptz`; the grace period is `bigint`
   nanoseconds, exact for a Go `time.Duration`.
-- Page tokens are base64url-encoded `fees.storage.v1.PageToken` messages: a layout version, the last row's sort key
-  (time, then ID) and a digest of the listing's filters. They are not signed: they hold nothing a caller can't
+- Page tokens are base64url-encoded `fees.storage.v1.PageToken` messages: a layout version, the position (the last
+  row's sort key, time then ID, or for ListBills one of the positions above) and a digest of the listing's filters.
+  The workflow's `LineItems` Query and Postgres sort line items the same way and issue the same tokens, so a listing
+  carries on when a bill moves from one to the other. They are not signed: they hold nothing a caller can't
   already read. A token is `INVALID_ARGUMENT` when:
   - its version isn't the current one, so a later change to the sort order can't misread old tokens;
   - it was issued for other filters;
-  - its sort time is missing or its ID isn't a UUID, so a crafted token fails as the caller's error, not the query's.
+  - it holds no position or more than one, its sort time is missing or its ID isn't a UUID, so a crafted token fails
+    as the caller's error, not the query's.
 - Periods can't overlap: each bill is one calendar month and the bill ID is derived from the customer and the month.
   `GetCurrentBill` returns the customer's open bill that accepts fees now: its month has started and its grace period
   after the month's end has not run out. Last month's bill in its grace period overlaps this month's; the newer month
-  wins.
+  wins. The IDs are derived, so GetCurrentBill asks the workflows of this month and of each earlier month whose longest
+  possible grace period hasn't ended (one at most, while grace periods are under a month), without a lookup.
 - Line items keep the conversion: `original_amount_minor` and `original_currency_code` as submitted, `exchange_rate`
   as `numeric` (exact, the provider's decimal text), and `exchange_rate_at`. A fee in the bill's currency stores itself
   as the original and a rate of 1.
 
 ### State rules in the schema
 
-The workflow is the state machine, and it only writes consistent rows. Check constraints make Postgres refuse any row
-it could not have produced, so a bug or a manual edit can't leave a bill in an impossible state:
+The workflow is the state machine, and it stores only finished bills: closed, with a charge outcome. Check constraints
+make Postgres refuse any row it could not have produced, so a bug or a manual edit can't leave a bill in an impossible
+state. The constraints on open bills stay, although no code path stores one any more:
 
 | Constraint | Rule |
 | --- | --- |
@@ -337,15 +350,16 @@ it could not have produced, so a bug or a manual edit can't leave a bill in an i
 | `bills_closed_has_close` | a closed bill has a close reason, a close time and a charge status |
 | `bills_charge_completed_with_outcome` | a charge has a completion time exactly when it is `succeeded` or `failed` |
 
-`RecordBillCharge` also refuses to overwrite a final outcome: a charge that succeeded or failed stays that way.
+`StoreBill` refuses a bill that isn't finished, and inserts with `on conflict do nothing`: a retried store changes
+nothing, so a stored invoice and its charge outcome are never overwritten.
 
 ### Lifecycle events
 
 `bills_events` is an append-only log of each bill's transitions: `opened`, `closed`, `charge_succeeded`,
-`charge_failed`. Each row is written in the same transaction as the transition, with a snapshot of the bill's status,
-close reason, charge status, total and line item count, plus when the transition happened in the workflow
-(`occurred_at`) and when it was stored (`recorded_at`). A bill has at most one row per event, so an activity retry adds
-nothing. Triggers refuse `update`, `delete` and `truncate`, so the log can only grow. It records what happened to a
+`charge_failed`. `StoreBill` writes all three of a bill's rows when it stores the bill, each with a snapshot of the
+bill as that transition left it (status, close reason, charge status, total and line item count) and when the
+transition happened in the workflow (`occurred_at`); `recorded_at` is when it was stored. The `opened` row shows the
+bill empty, as it was opened. A bill has at most one row per event, so a retry adds nothing. Triggers refuse `update`, `delete` and `truncate`, so the log can only grow. It records what happened to a
 bill, not who caused it (section 9).
 
 
@@ -353,15 +367,12 @@ bill, not who caused it (section 9).
 
 - Tables: `bills`, `bills_line_items`, `bills_events`. Names are plural; a child table starts with its owner's plural name.
 - Queries:
-  - `InsertBill` (and its `opened` event)
-  - `RecordLineItem`: upserts the item and sets the total, guarded by line item count, in one transaction
-  - `FinaliseBill` (status, total, `closed_at`, `charge_status = PENDING`, drops orphan items, `closed` event)
-  - `RecordBillCharge` (`charge_status` SUCCEEDED or FAILED, `charge_completed_at`, the charge event; never overwrites
-    a final outcome)
+  - `StoreBill`: the finished bill, its line items and its three events, in one transaction
   - `GetBill`
-  - `GetCurrentBill`
   - `ListBills` (filters + keyset pagination)
   - `ListBillLineItems` (keyset pagination)
+- Migration `000006` drops the index that found a customer's open bill, which only GetCurrentBill used, and documents
+  that the tables hold finished bills.
 
 ## 8. API surface (Decided)
 
@@ -370,7 +381,7 @@ bill, not who caused it (section 9).
 | `CreateBill` | `POST /v1/customers/{customer_id}/bills` | Opens the customer's bill for `billing_month` and starts its workflow: 201 with `Location`. A repeat returns the existing bill (200); 409 (`ALREADY_EXISTS`) if the currency or grace period differs. |
 | `GetBill` | `GET /v1/bills/{bill_id}` | Status, charge status, total, line item count, timestamps. |
 | `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current` | The customer's open bill accepting fees now, so fee producers needn't track bill IDs. The newer month wins during a grace period. 404 if none. |
-| `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency. Newest period first, keyset pagination. |
+| `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency. Running bills first, then finished ones newest period first (section 7). |
 | `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; converts a fee in another currency. The key may come in an `Idempotency-Key` header. 400 if closed or not started (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`); 503 if no rate can be had. |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
 | `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 once delivered, since closing and charging finish asynchronously. Closing a closed bill succeeds. |
@@ -404,10 +415,8 @@ would lose zero totals, zero counts and `UNSPECIFIED` enums, and their shape wou
 | `TOO_MANY_LINE_ITEMS` | `RESOURCE_EXHAUSTED` (429) | the bill reached its line item limit |
 | `INVALID_PERIOD` | `INVALID_ARGUMENT` (400) | a `billing_month` that isn't `YYYY-MM`, or whose end plus grace period has passed |
 | `INVALID_PAGE_TOKEN` | `INVALID_ARGUMENT` (400) | a token from another query, or tampered with |
-| `BILL_NOT_READY` | `UNAVAILABLE` (503) | the bill's workflow has not stored it yet; retry |
-| `STORAGE_UNAVAILABLE` | `UNAVAILABLE` (503) | Postgres failed while an add or a create waited on the workflow; retry |
 | `EXCHANGE_RATE_UNAVAILABLE` | `UNAVAILABLE` (503) | no exchange rate could be fetched for a fee in another currency; retry |
-| `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | Temporal unreachable, or the workflow did not answer within `workflow_timeout` (typically no worker); retry |
+| `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | Temporal unreachable, or the workflow did not answer an Update or Query within `workflow_timeout` (typically no worker); retry |
 
 Anything else is `INTERNAL` with a generic message; the cause is logged, never returned. That includes Postgres
 failing on a read, or on CreateBill's first lookup: the handler can't tell an outage from a bug there, so it doesn't
@@ -529,9 +538,9 @@ Code conventions:
 - **govulncheck** and `go vet`.
 - **Generated code check**: `buf generate` and `go generate` (mocks) leave no diff.
 - **Tests:**
-  - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, late Update rejection,
-    continue-as-new, no state change when `RecordLineItem` fails, charge declines and
-    the retry window.
+  - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, late Update rejection, a Close
+    signal never lost, no state change when a conversion fails, the paged `LineItems` Query, storing the finished
+    bill until it succeeds, charge declines and the retry window.
   - A replay test that runs recorded histories through the current workflow code (section 6, versioning).
   - Handler and workflow client tests with GoMock.
   - Repository tests with `encoretest`, run through `encore test`.
@@ -566,3 +575,5 @@ Then, from reviewing the result against the brief:
 12. `feat/rest-semantics`: 201 with `Location`, 202 on close, the `Idempotency-Key` header.
 13. `refactor/provider-clients`: vendor clients behind config-selected exchange-rate and payment providers.
 14. `fix/rest-error-json`: REST error bodies without empty fields.
+15. `refactor/temporal-holds-open-bills`: Temporal as the only store of open bills, Postgres written once at close; no
+    continue-as-new; Temporal traced and measured through Encore (sections 6 and 7).

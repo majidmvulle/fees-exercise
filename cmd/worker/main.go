@@ -26,10 +26,17 @@ func main() {
 	settings := config.Get()
 	temporalSettings := settings.Temporal
 
-	temporal, err := client.Dial(client.Options{
+	options, err := workflow.Instrument(client.Options{
 		HostPort:  temporalSettings.HostPort,
 		Namespace: temporalSettings.Namespace,
 	})
+	if err != nil {
+		slog.Error("instrumenting the Temporal client failed", "error", err)
+
+		return
+	}
+
+	temporal, err := client.Dial(options)
 	if err != nil {
 		slog.Error("connecting to Temporal failed", "error", err)
 

@@ -1,8 +1,7 @@
 syntax = "proto3";
 
 // Package fees.workflow.v1 holds the messages the bill workflow keeps in Temporal history that the public API does
-// not: per-bill limits, state carried across continue-as-new, and activity inputs. It defines no service, and the
-// gateway exposes none of it.
+// not: per-bill limits, activity inputs and query arguments. It defines no service, and the gateway exposes none of it.
 package fees.workflow.v1;
 
 import "fees/v1/bill.proto";
@@ -17,35 +16,64 @@ message Limits {
   int32 max_line_items = 1;
   // charge_retry_window is how long a failing charge is retried before the bill's charge is marked failed.
   google.protobuf.Duration charge_retry_window = 2;
-  // max_line_items_bytes caps an upper bound of the line items' encoded size, so the state carried through
-  // continue-as-new stays within Temporal's payload limit whatever text the items hold.
+  // max_line_items_bytes caps an upper bound of the line items' encoded size, so the closed bill and all its line
+  // items fit in the one activity input that stores them, within Temporal's payload limit, whatever text they hold.
   int64 max_line_items_bytes = 3;
 }
 
-// BillWorkflowInput starts the bill workflow. A new bill sets bill and limits; continue-as-new also carries the line
-// items and whether the bill has been stored.
+// BillWorkflowInput starts the bill workflow with a new, empty bill.
 message BillWorkflowInput {
   // bill is the bill as the workflow holds it.
   fees.v1.Bill bill = 1;
   // limits bound the bill.
   Limits limits = 2;
-  // line_items are the bill's accepted line items, in the order they were added.
-  repeated fees.v1.LineItem line_items = 3;
-  // recorded is true once the bill has been stored.
-  bool recorded = 4;
+  // line_items carried a run's line items through continue-as-new, which the workflow no longer uses.
+  repeated fees.v1.LineItem line_items = 3 [deprecated = true];
+  // recorded said whether a run's bill had been stored, when the bill was stored as it opened. It no longer is.
+  bool recorded = 4 [deprecated = true];
 }
 
 // InitialiseResult is the bill after the Initialise Update.
 message InitialiseResult {
-  // bill is the bill as stored.
+  // bill is the bill the workflow holds.
   fees.v1.Bill bill = 1;
-  // created is false when an earlier Initialise had already stored the bill, which tells CreateBill it found an
-  // existing bill.
+  // created is true for the first Initialise of the bill, the one the workflow started with, and false for every
+  // later one, which tells CreateBill it found an existing bill.
   bool created = 2;
 }
 
-// RecordLineItemInput is a new line item and the bill totals that include it, stored together.
+// StoreBillInput is a closed and charged bill and all its line items, stored together once the workflow is done.
+message StoreBillInput {
+  // bill is the closed bill, with its charge outcome.
+  fees.v1.Bill bill = 1;
+  // line_items are the bill's line items, in the order they were added.
+  repeated fees.v1.LineItem line_items = 2;
+}
+
+// LineItemsQuery asks the bill workflow for one page of its line items, in the order the list API returns them: by
+// created_at, then by ID.
+message LineItemsQuery {
+  // after_time and after_id are the sort key of the last line item on the previous page; unset for the first page.
+  google.protobuf.Timestamp after_time = 1;
+  // after_id is the ID of the last line item on the previous page.
+  string after_id = 2;
+  // page_size is the most line items to return.
+  int32 page_size = 3;
+}
+
+// LineItemsPage is one page of a bill's line items.
+message LineItemsPage {
+  // line_items are the line items on this page.
+  repeated fees.v1.LineItem line_items = 1;
+  // more is true when line items follow this page.
+  bool more = 2;
+}
+
+// RecordLineItemInput was the input of an activity that stored each line item as it was added. The workflow no
+// longer stores line items before the bill closes.
 message RecordLineItemInput {
+  option deprecated = true;
+
   // line_item is the accepted line item.
   fees.v1.LineItem line_item = 1;
   // total is the bill's total including the line item.
@@ -55,8 +83,10 @@ message RecordLineItemInput {
   int64 line_item_count = 3;
 }
 
-// FinaliseBillInput is a closed bill and the IDs of every line item it holds.
+// FinaliseBillInput was the input of an activity that closed a stored bill. StoreBillInput replaces it.
 message FinaliseBillInput {
+  option deprecated = true;
+
   // bill is the closed bill.
   fees.v1.Bill bill = 1;
   // line_item_ids are the IDs of the bill's line items; stored line items outside this set are deleted.

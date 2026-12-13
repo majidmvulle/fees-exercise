@@ -109,8 +109,10 @@ type BillServiceClient interface {
 	// several do, such as last period's bill in its grace period and this period's, the latest period start wins.
 	// Fails with NOT_FOUND if there is none.
 	GetCurrentBill(context.Context, *v1.GetCurrentBillRequest) (*v1.GetCurrentBillResponse, error)
-	// ListBills lists bills, newest period first, optionally for one customer and filtered by status
-	// and currency.
+	// ListBills lists bills, optionally for one customer and filtered by status and currency. Bills
+	// still owned by their workflow come first, most recently created first, then finished bills, newest
+	// period first. The first group is read from Temporal's visibility store, which can lag a change by
+	// about a second, so a bill finishing during a listing can show twice or not at all.
 	ListBills(context.Context, *v1.ListBillsRequest) (*v1.ListBillsResponse, error)
 	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. A fee in another
 	// currency than the bill's is converted at the current exchange rate, which the line item records.
@@ -148,8 +150,10 @@ type BillServiceHandler interface {
 	// several do, such as last period's bill in its grace period and this period's, the latest period start wins.
 	// Fails with NOT_FOUND if there is none.
 	GetCurrentBill(context.Context, *v1.GetCurrentBillRequest) (*v1.GetCurrentBillResponse, error)
-	// ListBills lists bills, newest period first, optionally for one customer and filtered by status
-	// and currency.
+	// ListBills lists bills, optionally for one customer and filtered by status and currency. Bills
+	// still owned by their workflow come first, most recently created first, then finished bills, newest
+	// period first. The first group is read from Temporal's visibility store, which can lag a change by
+	// about a second, so a bill finishing during a listing can show twice or not at all.
 	ListBills(context.Context, *v1.ListBillsRequest) (*v1.ListBillsResponse, error)
 	// AddLineItem accrues a fee on an open bill and returns once it is durably recorded. A fee in another
 	// currency than the bill's is converted at the current exchange rate, which the line item records.

@@ -16,7 +16,6 @@ import (
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	exchange "github.com/majidmvulle/fees-exercise/internal/exchange"
 	gomock "go.uber.org/mock/gomock"
-	money "google.golang.org/genproto/googleapis/type/money"
 )
 
 // MockBillStore is a mock of billStore interface.
@@ -43,60 +42,18 @@ func (m *MockBillStore) EXPECT() *MockBillStoreMockRecorder {
 	return m.recorder
 }
 
-// FinaliseBill mocks base method.
-func (m *MockBillStore) FinaliseBill(ctx context.Context, bill *feesv1.Bill, lineItemIDs []string) error {
+// StoreBill mocks base method.
+func (m *MockBillStore) StoreBill(ctx context.Context, bill *feesv1.Bill, lineItems []*feesv1.LineItem) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "FinaliseBill", ctx, bill, lineItemIDs)
+	ret := m.ctrl.Call(m, "StoreBill", ctx, bill, lineItems)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// FinaliseBill indicates an expected call of FinaliseBill.
-func (mr *MockBillStoreMockRecorder) FinaliseBill(ctx, bill, lineItemIDs any) *gomock.Call {
+// StoreBill indicates an expected call of StoreBill.
+func (mr *MockBillStoreMockRecorder) StoreBill(ctx, bill, lineItems any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FinaliseBill", reflect.TypeOf((*MockBillStore)(nil).FinaliseBill), ctx, bill, lineItemIDs)
-}
-
-// InsertBill mocks base method.
-func (m *MockBillStore) InsertBill(ctx context.Context, bill *feesv1.Bill) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InsertBill", ctx, bill)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// InsertBill indicates an expected call of InsertBill.
-func (mr *MockBillStoreMockRecorder) InsertBill(ctx, bill any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertBill", reflect.TypeOf((*MockBillStore)(nil).InsertBill), ctx, bill)
-}
-
-// RecordBillCharge mocks base method.
-func (m *MockBillStore) RecordBillCharge(ctx context.Context, bill *feesv1.Bill) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RecordBillCharge", ctx, bill)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// RecordBillCharge indicates an expected call of RecordBillCharge.
-func (mr *MockBillStoreMockRecorder) RecordBillCharge(ctx, bill any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordBillCharge", reflect.TypeOf((*MockBillStore)(nil).RecordBillCharge), ctx, bill)
-}
-
-// RecordLineItem mocks base method.
-func (m *MockBillStore) RecordLineItem(ctx context.Context, item *feesv1.LineItem, total *money.Money, lineItemCount int64) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RecordLineItem", ctx, item, total, lineItemCount)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// RecordLineItem indicates an expected call of RecordLineItem.
-func (mr *MockBillStoreMockRecorder) RecordLineItem(ctx, item, total, lineItemCount any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordLineItem", reflect.TypeOf((*MockBillStore)(nil).RecordLineItem), ctx, item, total, lineItemCount)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StoreBill", reflect.TypeOf((*MockBillStore)(nil).StoreBill), ctx, bill, lineItems)
 }
 
 // MockPaymentProvider is a mock of paymentProvider interface.

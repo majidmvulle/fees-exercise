@@ -12,8 +12,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"sdk.encore.dev/v2/storage/postgres"
 
+	storagev1 "github.com/majidmvulle/fees-exercise/gen/go/fees/storage/v1"
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	"github.com/majidmvulle/fees-exercise/internal/money"
+	"github.com/majidmvulle/fees-exercise/internal/pagetoken"
 )
 
 const (
@@ -46,35 +48,17 @@ func (s *Store) GetBill(ctx context.Context, billID string) (*feesv1.Bill, error
 	return bill, nil
 }
 
-// GetCurrentBill returns the customer's open bill that accepts fees now, or ErrNotFound: one whose period has started
-// and whose grace period after the period's end has not run out. A bill in its grace period overlaps the next month's;
-// the bill with the latest period start wins.
-func (s *Store) GetCurrentBill(ctx context.Context, customerID string, now time.Time) (*feesv1.Bill, error) {
-	bill, err := scanBill(s.read.QueryRow(ctx, `
-		select `+billColumns+` from bills
-		where customer_id = $1 and status = 'open'
-			and period_start_at <= $2
-			and period_end_at + close_grace_period_ns / 1000 * interval '1 microsecond' > $2
-		order by period_start_at desc, id desc
-		limit 1`,
-		customerID, now))
-	if err != nil {
-		return nil, fmt.Errorf("getting current bill of customer %s: %w", customerID, err)
-	}
-
-	return bill, nil
-}
-
-// ListBills returns one page of bills, newest period first, matching the request's filters.
+// ListBills returns one page of stored bills, newest period first, matching the request's filters. Its page token is
+// one this method issued, or one that starts the stored part of a listing.
 func (s *Store) ListBills(ctx context.Context, request *feesv1.ListBillsRequest) (*feesv1.ListBillsResponse, error) {
 	status, err := enumKey(request.GetStatus())
 	if err != nil {
 		return nil, err
 	}
 
-	digest := filterDigest("bills", request.GetCustomerId(), deref(status), request.GetCurrencyCode())
+	filters := pagetoken.ForBills(request)
 
-	after, err := decodePageToken(request.GetPageToken(), digest)
+	after, err := decodeStoredPageToken(request.GetPageToken(), filters)
 	if err != nil {
 		return nil, err
 	}
@@ -102,21 +86,21 @@ func (s *Store) ListBills(ctx context.Context, request *feesv1.ListBillsRequest)
 	if len(bills) > pageSize {
 		last := bills[pageSize-1]
 		response.Bills = bills[:pageSize]
-		response.NextPageToken = encodePageToken(digest, last.GetPeriodStartAt(), last.GetId())
+		response.NextPageToken = pagetoken.Encode(pagetoken.After(filters, last.GetPeriodStartAt(), last.GetId()))
 	}
 
 	return response, nil
 }
 
-// ListBillLineItems returns one page of a bill's line items in the order they were added, or ErrNotFound if the
-// bill does not exist. They are ordered by created_at, the workflow's clock when each was added, which never goes
+// ListBillLineItems returns one page of a stored bill's line items in the order they were added, or ErrNotFound if
+// the bill is not stored. They are ordered by created_at, the workflow's clock when each was added, which never goes
 // back within a bill; the ID only breaks ties. The ID alone would follow the worker's clock, which can.
 func (s *Store) ListBillLineItems(
 	ctx context.Context, request *feesv1.ListBillLineItemsRequest,
 ) (*feesv1.ListBillLineItemsResponse, error) {
-	digest := filterDigest("line_items", request.GetBillId())
+	filters := pagetoken.ForLineItems(request.GetBillId())
 
-	after, err := decodePageToken(request.GetPageToken(), digest)
+	after, err := decodeStoredPageToken(request.GetPageToken(), filters)
 	if err != nil {
 		return nil, err
 	}
@@ -148,10 +132,29 @@ func (s *Store) ListBillLineItems(
 	if len(items) > pageSize {
 		response.LineItems = items[:pageSize]
 		last := items[pageSize-1]
-		response.NextPageToken = encodePageToken(digest, last.GetCreatedAt(), last.GetId())
+		response.NextPageToken = pagetoken.Encode(pagetoken.After(filters, last.GetCreatedAt(), last.GetId()))
 	}
 
 	return response, nil
+}
+
+// decodeStoredPageToken returns the position a page token continues from, or nil to start from the first row. A token
+// for the running part of a bill listing can't continue here, and is ErrInvalid.
+func decodeStoredPageToken(encoded string, filters []byte) (*storagev1.PageToken, error) {
+	token, err := pagetoken.Decode(encoded, filters)
+	if err != nil {
+		return nil, fmt.Errorf("decoding the page token: %w", err)
+	}
+
+	if len(token.GetRunningPageToken()) > 0 {
+		return nil, fmt.Errorf("%w: it continues the running bills, not the stored ones", pagetoken.ErrInvalid)
+	}
+
+	if !pagetoken.HasPosition(token) {
+		return nil, nil //nolint:nilnil // No position means the first row, which is not an error.
+	}
+
+	return token, nil
 }
 
 // checkBillExists returns ErrNotFound unless the bill is stored.

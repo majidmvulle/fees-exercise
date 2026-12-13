@@ -10,6 +10,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
+	"github.com/majidmvulle/fees-exercise/internal/pagetoken"
 	"github.com/majidmvulle/fees-exercise/internal/repository"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
 )
@@ -25,7 +26,6 @@ const (
 const (
 	ReasonBillNotFound            = "BILL_NOT_FOUND"
 	ReasonBillExists              = "BILL_EXISTS"
-	ReasonBillNotReady            = "BILL_NOT_READY"
 	ReasonBillClosed              = "BILL_CLOSED"
 	ReasonPeriodNotStarted        = "PERIOD_NOT_STARTED"
 	ReasonInvalidLineItem         = "INVALID_LINE_ITEM"
@@ -33,20 +33,17 @@ const (
 	ReasonTooManyLineItems        = "TOO_MANY_LINE_ITEMS"
 	ReasonInvalidPageToken        = "INVALID_PAGE_TOKEN"
 	ReasonInvalidPeriod           = "INVALID_PERIOD"
-	ReasonStorageUnavailable      = "STORAGE_UNAVAILABLE"
 	ReasonExchangeRateUnavailable = "EXCHANGE_RATE_UNAVAILABLE"
 	ReasonWorkflowUnavailable     = "WORKFLOW_UNAVAILABLE"
 )
 
 // workflowRejections maps the bill workflow's error types to what the client sees.
 var workflowRejections = map[string]workflowRejection{
-	workflow.ErrorTypeBillNotReady:            {connect.CodeUnavailable, ReasonBillNotReady},
 	workflow.ErrorTypeBillClosed:              {connect.CodeFailedPrecondition, ReasonBillClosed},
 	workflow.ErrorTypePeriodNotStarted:        {connect.CodeFailedPrecondition, ReasonPeriodNotStarted},
 	workflow.ErrorTypeInvalidLineItem:         {connect.CodeInvalidArgument, ReasonInvalidLineItem},
 	workflow.ErrorTypeIdempotencyKeyReused:    {connect.CodeAlreadyExists, ReasonIdempotencyKeyReused},
 	workflow.ErrorTypeTooManyLineItems:        {connect.CodeResourceExhausted, ReasonTooManyLineItems},
-	workflow.ErrorTypeStorageUnavailable:      {connect.CodeUnavailable, ReasonStorageUnavailable},
 	workflow.ErrorTypeExchangeRateUnavailable: {connect.CodeUnavailable, ReasonExchangeRateUnavailable},
 }
 
@@ -102,15 +99,17 @@ func fromWorkflow(ctx context.Context, err error) *connect.Error {
 	return internal(ctx, "bill workflow call failed", err)
 }
 
-// fromStore returns what the client sees for an error from the bill store.
-func fromStore(ctx context.Context, billID string, err error) *connect.Error {
+// fromRead returns what the client sees for an error reading a bill, from Postgres or from its workflow.
+func fromRead(ctx context.Context, billID string, err error) *connect.Error {
 	switch {
 	case errors.Is(err, repository.ErrNotFound):
 		return billNotFound(billID)
-	case errors.Is(err, repository.ErrInvalidPageToken):
+	case errors.Is(err, pagetoken.ErrInvalid):
 		return newError(connect.CodeInvalidArgument, ReasonInvalidPageToken, "the page token is not valid here", nil)
+	case errors.Is(err, workflow.ErrUnavailable):
+		return fromWorkflow(ctx, err)
 	default:
-		return internal(ctx, "bill store call failed", err)
+		return internal(ctx, "reading the bill failed", err)
 	}
 }
 

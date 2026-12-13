@@ -3,21 +3,45 @@ package workflow_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
+	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
+	querypb "go.temporal.io/api/query/v1"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
+	"github.com/majidmvulle/fees-exercise/internal/pagetoken"
 	"github.com/majidmvulle/fees-exercise/internal/workflow"
 )
 
 const taskQueue = "bills"
+
+// encoded is a query result holding a protobuf message.
+type encoded struct{ value proto.Message }
+
+func (e encoded) HasValue() bool { return e.value != nil }
+
+func (e encoded) Get(valuePtr any) error {
+	target, ok := valuePtr.(proto.Message)
+	if !ok {
+		return errors.New("Get was not given a protobuf message")
+	}
+
+	proto.Merge(target, e.value)
+
+	return nil
+}
 
 func TestClient_InitialiseStartsTheWorkflowAndWaitsForTheBill(t *testing.T) {
 	t.Parallel()
@@ -29,12 +53,21 @@ func TestClient_InitialiseStartsTheWorkflowAndWaitsForTheBill(t *testing.T) {
 	input := &workflowv1.BillWorkflowInput{Bill: bill}
 	want := &workflowv1.InitialiseResult{Bill: bill, Created: true}
 
-	temporalClient.EXPECT().NewWithStartWorkflowOperation(client.StartWorkflowOptions{
-		ID:                       workflow.WorkflowID(bill.GetId()),
-		TaskQueue:                taskQueue,
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-	}, workflow.WorkflowName, input).Return(nil)
+	wantAttributes := temporal.NewSearchAttributes(
+		workflow.SearchAttributeCustomerID.ValueSet(customerID),
+		workflow.SearchAttributeCurrencyCode.ValueSet(usd),
+		workflow.SearchAttributeBillStatus.ValueSet("open"),
+	)
+
+	temporalClient.EXPECT().NewWithStartWorkflowOperation(gomock.Cond(func(value any) bool {
+		options, ok := value.(client.StartWorkflowOptions)
+		memo, _ := options.Memo[workflow.MemoBill].(proto.Message)
+
+		return ok && options.ID == workflow.WorkflowID(bill.GetId()) && options.TaskQueue == taskQueue &&
+			options.WorkflowIDConflictPolicy == enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING &&
+			options.WorkflowIDReusePolicy == enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE &&
+			proto.Equal(memo, bill) && reflect.DeepEqual(options.TypedSearchAttributes, wantAttributes)
+	}), workflow.WorkflowName, input).Return(nil)
 	temporalClient.EXPECT().UpdateWithStartWorkflow(gomock.Any(), gomock.Cond(func(options any) bool {
 		update, ok := options.(client.UpdateWithStartWorkflowOptions)
 
@@ -59,7 +92,7 @@ func TestClient_AddLineItemWaitsForTheUpdate(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	temporalClient := NewMockClient(ctrl)
 	handle := NewMockWorkflowUpdateHandle(ctrl)
-	request := &feesv1.AddLineItemRequest{BillId: "bill-1", IdempotencyKey: "fee-1"}
+	request := &feesv1.AddLineItemRequest{BillId: "bill-1", IdempotencyKey: firstFee}
 	want := &feesv1.AddLineItemResponse{LineItem: &feesv1.LineItem{Id: "item-1"}}
 
 	temporalClient.EXPECT().UpdateWorkflow(gomock.Any(), client.UpdateWorkflowOptions{
@@ -89,6 +122,116 @@ func TestClient_CloseSignalsTheWorkflow(t *testing.T) {
 
 	if err := workflow.NewClient(temporalClient, taskQueue).Close(t.Context(), "bill-1"); err != nil {
 		t.Errorf("Close: %v", err)
+	}
+}
+
+func TestClient_BillQueriesTheRunningWorkflow(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	temporalClient := NewMockClient(ctrl)
+	bill := newBill(t)
+
+	temporalClient.EXPECT().QueryWorkflowWithOptions(gomock.Any(), &client.QueryWorkflowWithOptionsRequest{
+		WorkflowID:           workflow.WorkflowID(bill.GetId()),
+		QueryType:            workflow.QueryBill,
+		QueryRejectCondition: enumspb.QUERY_REJECT_CONDITION_NOT_OPEN,
+	}).Return(&client.QueryWorkflowWithOptionsResponse{QueryResult: encoded{bill}}, nil)
+
+	got, err := workflow.NewClient(temporalClient, taskQueue).Bill(t.Context(), bill.GetId())
+	if err != nil || !proto.Equal(got, bill) {
+		t.Errorf("Bill = %v, %v; want %v", got, err, bill)
+	}
+}
+
+func TestClient_BillOfAFinishedWorkflowIsNotRunning(t *testing.T) {
+	t.Parallel()
+
+	temporalClient := NewMockClient(gomock.NewController(t))
+	temporalClient.EXPECT().QueryWorkflowWithOptions(gomock.Any(), gomock.Any()).Return(
+		&client.QueryWorkflowWithOptionsResponse{
+			QueryRejected: &querypb.QueryRejected{Status: enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED},
+		}, nil)
+
+	_, err := workflow.NewClient(temporalClient, taskQueue).Bill(t.Context(), "bill-1")
+	if !errors.Is(err, workflow.ErrNotRunning) {
+		t.Errorf("Bill error = %v, want %v", err, workflow.ErrNotRunning)
+	}
+}
+
+func TestClient_ListLineItemsPagesWithTheStoredTokens(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	temporalClient := NewMockClient(ctrl)
+	bill := newBill(t)
+	created := timestamppb.New(startTime)
+	last := &feesv1.LineItem{Id: "0194f2a0-0000-7000-8000-000000000002", CreatedAt: created}
+	filters := pagetoken.ForLineItems(bill.GetId())
+	after := pagetoken.After(filters, created, "0194f2a0-0000-7000-8000-000000000001")
+
+	temporalClient.EXPECT().QueryWorkflowWithOptions(gomock.Any(), gomock.Cond(func(value any) bool {
+		request, ok := value.(*client.QueryWorkflowWithOptionsRequest)
+		if !ok || request.QueryType != workflow.QueryLineItems || len(request.Args) != 1 {
+			return false
+		}
+
+		want := &workflowv1.LineItemsQuery{AfterTime: created, AfterId: after.GetAfterId(), PageSize: 1}
+		query, _ := request.Args[0].(proto.Message)
+
+		return proto.Equal(query, want)
+	})).Return(&client.QueryWorkflowWithOptionsResponse{
+		QueryResult: encoded{&workflowv1.LineItemsPage{LineItems: []*feesv1.LineItem{last}, More: true}},
+	}, nil)
+
+	request := &feesv1.ListBillLineItemsRequest{BillId: bill.GetId(), PageToken: pagetoken.Encode(after)}
+
+	got, err := workflow.NewClient(temporalClient, taskQueue).ListLineItems(t.Context(), request, 1)
+	if err != nil {
+		t.Fatalf("ListLineItems: %v", err)
+	}
+
+	if want := pagetoken.Encode(pagetoken.After(filters, created, last.GetId())); got.GetNextPageToken() != want {
+		t.Errorf("next_page_token = %q, want the token after the last line item, %q", got.GetNextPageToken(), want)
+	}
+}
+
+func TestClient_ListRunningBillsReadsVisibility(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	temporalClient := NewMockClient(ctrl)
+	bill := newBill(t)
+
+	payload, err := converter.GetDefaultDataConverter().ToPayload(bill)
+	if err != nil {
+		t.Fatalf("encoding the memo: %v", err)
+	}
+
+	temporalClient.EXPECT().ListWorkflow(gomock.Any(), &workflowservice.ListWorkflowExecutionsRequest{
+		Query: "WorkflowType = 'Bill' AND ExecutionStatus = 'Running' AND CustomerId = 'cust_42' AND " +
+			"BillStatus = 'open' AND CurrencyCode = 'USD'",
+		PageSize:      10,
+		NextPageToken: []byte("page-2"),
+	}).Return(&workflowservice.ListWorkflowExecutionsResponse{
+		Executions: []*workflowpb.WorkflowExecutionInfo{
+			{Memo: &commonpb.Memo{Fields: map[string]*commonpb.Payload{workflow.MemoBill: payload}}},
+		},
+		NextPageToken: []byte("page-3"),
+	}, nil)
+
+	request := &feesv1.ListBillsRequest{
+		CustomerId: customerID, Status: feesv1.BillStatus_BILL_STATUS_OPEN, CurrencyCode: usd,
+	}
+
+	bills, next, err := workflow.NewClient(temporalClient, taskQueue).ListRunningBills(t.Context(), request,
+		[]byte("page-2"), 10)
+	if err != nil {
+		t.Fatalf("ListRunningBills: %v", err)
+	}
+
+	if len(bills) != 1 || !proto.Equal(bills[0], bill) || string(next) != "page-3" {
+		t.Errorf("ListRunningBills = %v, %q; want the memo's bill and Temporal's next page token", bills, next)
 	}
 }
 
