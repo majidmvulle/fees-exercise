@@ -10,8 +10,9 @@ is never behind what a client has been told.
 - Closing is a Temporal Signal; a durable timer closes the bill anyway if the signal never comes.
 - Adding a fee is a Temporal Update: the caller learns at once whether it was accepted, and a retry never adds it twice.
 
-The design, with the alternatives considered, is in [docs/architecture.md](docs/architecture.md). This README covers
-running it, trying it, testing it, and the main decisions.
+The design, with the alternatives considered, is in [docs/architecture.md](docs/architecture.md). The conventions for
+changing the code, for people and coding agents alike, are in [AGENTS.md](AGENTS.md). This README covers running it,
+trying it, testing it, and the main decisions.
 
 ## Contents
 
@@ -169,7 +170,7 @@ Docker. Temporal is not needed: workflow tests use Temporal's test environment, 
 | Package | What the tests cover |
 | --- | --- |
 | `internal/money` | conversion to and from minor units per currency, precision and sign rules, overflow-checked sums |
-| `internal/workflow` | the bill workflow: closing on the signal or the timer, late and invalid adds rejected, repeated and reused idempotency keys, a failed save leaving no trace, declines and the retry window, continue-as-new; the client's use of Temporal |
+| `internal/workflow` | the bill workflow: closing on the signal or the timer, late and invalid adds rejected, repeated and reused idempotency keys, a failed save leaving no trace, declines and the retry window, continue-as-new; replaying recorded histories, so an unversioned change to the workflow fails; the client's use of Temporal |
 | `internal/repository` | the SQL against real Postgres: upserts replacing orphans, the total's guard, finalising, pagination and page tokens |
 | `internal/handler` | the API with mocked workflow and storage: idempotent and conflicting creates, missing-workflow fallbacks, every error mapping |
 | `internal/server` | the transports: every REST route, the Connect protocol, request validation, error codes to HTTP statuses |
@@ -177,7 +178,8 @@ Docker. Temporal is not needed: workflow tests use Temporal's test environment, 
 
 `make check` runs what CI runs: `go mod tidy`, build, buf lint and format, golangci-lint, govulncheck, the tests,
 and a check that generated code matches its sources. CI also runs `make proto-breaking` on pull requests, which
-compares the contract with `main`. `make help` lists every target.
+compares the contract with `main`. `make help` lists every target. Before changing the code, read
+[AGENTS.md](AGENTS.md): the rules for workflow changes, migrations, mocks and lint are there.
 
 ## Configuration
 
