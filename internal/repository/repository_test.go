@@ -426,6 +426,36 @@ func TestStore_ListBillLineItemsPages(t *testing.T) {
 	}
 }
 
+func TestStore_GetLineItemByItsIdempotencyKey(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+	bill := finishedBill(t, customer, december, usd, 300, 2)
+	first := lineItem(t, bill, "fee-1", 100)
+	second := lineItem(t, bill, "fee-2", 200)
+	mustStore(ctx, t, store, bill, first, second)
+
+	got, err := store.GetLineItem(ctx, bill.GetId(), "fee-2")
+	if err != nil {
+		t.Fatalf("GetLineItem: %v", err)
+	}
+
+	if diff := cmp.Diff(second, got, protocmp.Transform()); diff != "" {
+		t.Errorf("GetLineItem (-want +got):\n%s", diff)
+	}
+
+	missing := map[string]struct{ billID, key string }{
+		"unknown key":  {bill.GetId(), "fee-3"},
+		"unknown bill": {uuid.NewString(), "fee-1"},
+	}
+
+	for name, lookup := range missing {
+		if _, err := store.GetLineItem(ctx, lookup.billID, lookup.key); !errors.Is(err, repository.ErrNotFound) {
+			t.Errorf("%s: error = %v, want %v", name, err, repository.ErrNotFound)
+		}
+	}
+}
+
 func TestStore_ListBillLineItemsOfAnEmptyOrMissingBill(t *testing.T) {
 	t.Parallel()
 

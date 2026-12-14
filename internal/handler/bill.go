@@ -57,9 +57,10 @@ type billWorkflows interface {
 	) ([]*feesv1.Bill, []byte, error)
 }
 
-// billStore reads finished bills. A bill it doesn't hold is repository.ErrNotFound.
+// billStore reads finished bills. A bill or line item it doesn't hold is repository.ErrNotFound.
 type billStore interface {
 	GetBill(ctx context.Context, billID string) (*feesv1.Bill, error)
+	GetLineItem(ctx context.Context, billID, idempotencyKey string) (*feesv1.LineItem, error)
 	ListBills(ctx context.Context, request *feesv1.ListBillsRequest) (*feesv1.ListBillsResponse, error)
 	ListBillLineItems(
 		ctx context.Context, request *feesv1.ListBillLineItemsRequest,
@@ -240,6 +241,7 @@ func (h *BillHandler) ListBills(
 }
 
 // AddLineItem adds a line item through the bill's workflow, which holds it durably in its history before answering.
+// Once the workflow has finished, a retry of a line item the bill holds is answered from Postgres.
 func (h *BillHandler) AddLineItem(
 	ctx context.Context, request *feesv1.AddLineItemRequest,
 ) (*feesv1.AddLineItemResponse, error) {
@@ -248,7 +250,7 @@ func (h *BillHandler) AddLineItem(
 
 	response, err := h.workflows.AddLineItem(ctx, request)
 	if errors.Is(err, workflow.ErrNotRunning) {
-		return nil, h.notRunning(ctx, request.GetBillId(), billClosed(request.GetBillId()))
+		return h.storedLineItem(ctx, request)
 	}
 
 	if err != nil {
@@ -292,7 +294,7 @@ func (h *BillHandler) CloseBill(
 
 	err := h.workflows.Close(ctx, request.GetBillId())
 	if errors.Is(err, workflow.ErrNotRunning) {
-		if err := h.notRunning(ctx, request.GetBillId(), nil); err != nil {
+		if err := h.notRunning(ctx, request.GetBillId()); err != nil {
 			return nil, err
 		}
 
@@ -404,17 +406,62 @@ func (h *BillHandler) listStoredBills(
 }
 
 // notRunning explains, from Postgres, why a bill's workflow isn't running: the bill doesn't exist (NOT_FOUND), or it
-// is finished and stored, which is ifClosed (nil means that is fine).
-func (h *BillHandler) notRunning(ctx context.Context, billID string, ifClosed *connect.Error) error {
+// is finished and stored (nil).
+func (h *BillHandler) notRunning(ctx context.Context, billID string) error {
 	if _, err := h.store.GetBill(ctx, billID); err != nil {
 		return fromRead(ctx, billID, err)
 	}
 
-	if ifClosed != nil {
-		return ifClosed
+	return nil
+}
+
+// storedLineItem answers an AddLineItem for a bill whose workflow has finished, which has stored the bill. A retry of a
+// line item the bill holds gets the line item and the bill, as the first attempt did, even if that attempt's answer
+// was lost; the same key with a different description or amount is IDEMPOTENCY_KEY_REUSED, and a new key is
+// BILL_CLOSED. Without the lookup a client retrying an add whose answer was lost would be told BILL_CLOSED and could
+// book the fee again on another bill, charging it twice.
+func (h *BillHandler) storedLineItem(
+	ctx context.Context, request *feesv1.AddLineItemRequest,
+) (*feesv1.AddLineItemResponse, error) {
+	bill, err := h.store.GetBill(ctx, request.GetBillId())
+	if err != nil {
+		return nil, fromRead(ctx, request.GetBillId(), err)
 	}
 
-	return nil
+	item, err := h.store.GetLineItem(ctx, request.GetBillId(), request.GetIdempotencyKey())
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, billClosed(request.GetBillId())
+	}
+
+	if err != nil {
+		return nil, fromRead(ctx, request.GetBillId(), err)
+	}
+
+	if !sameLineItem(item, request) {
+		return nil, idempotencyKeyReused(request.GetBillId())
+	}
+
+	return &feesv1.AddLineItemResponse{LineItem: item, Bill: bill}, nil
+}
+
+// sameLineItem reports whether request asks for the line item already stored: the same description and the same
+// amount as submitted, compared by value so that two encodings of one amount match.
+func sameLineItem(stored *feesv1.LineItem, request *feesv1.AddLineItemRequest) bool {
+	original, requested := stored.GetOriginalAmount(), request.GetAmount()
+
+	sameCurrency := original.GetCurrencyCode() == requested.GetCurrencyCode()
+	if stored.GetDescription() != request.GetDescription() || !sameCurrency {
+		return false
+	}
+
+	originalMinor, err := money.MinorUnits(original)
+	if err != nil {
+		return false
+	}
+
+	requestedMinor, err := money.MinorUnits(requested)
+
+	return err == nil && originalMinor == requestedMinor
 }
 
 // existingBill answers a CreateBill for a bill that already exists: with the bill if the request matches it, or

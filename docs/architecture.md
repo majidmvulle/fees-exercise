@@ -167,6 +167,13 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
     so a client that reuses a key by mistake learns of it instead of silently losing a fee.
   - The check runs before the closed check: a retry of an item accepted before the bill closed still returns the
     original.
+  - That holds after the workflow has finished too. AddLineItem then looks the key up in Postgres, through the unique
+    `(bill_id, idempotency_key)` index, and returns the stored line item with the bill; only a key the bill doesn't
+    hold is `BILL_CLOSED`. Without it, a client whose add timed out (`UNAVAILABLE`, outcome unknown) and who retried
+    after the bill had closed would be told `BILL_CLOSED` for a fee that was billed, and could book it again on the
+    next bill.
+  - A retry must reuse the first attempt's `bill_id` as well as its key. Keys are unique per bill, so a retry sent to
+    another bill, such as the next month's after `bills:current` has moved on, is a new fee.
 - **Periods** are calendar months, half-open `[first of the month, first of the next)` in UTC. CreateBill takes
   `billing_month` (`YYYY-MM`) and derives both ends, so a client can't send a period that isn't a month. A future month
   can be opened but takes no fees until it starts (`PERIOD_NOT_STARTED`); a month whose end plus grace period has
@@ -241,7 +248,7 @@ bill at a time.
 | Call | Running workflow | Finished bill |
 | --- | --- | --- |
 | `CreateBill` | Update-with-Start runs the `Initialise` Update, which writes nothing; it says whether this call started the bill | the stored bill, or 409 if the parameters differ |
-| `AddLineItem` | the `AddLineItem` Update | `BILL_CLOSED` |
+| `AddLineItem` | the `AddLineItem` Update | the stored line item for a retried key, `BILL_CLOSED` for a new one |
 | `CloseBill` | the `Close` signal | success: closing a closed bill is a no-op |
 | `GetBill` | the `Bill` Query | Postgres |
 | `ListBillLineItems` | the `LineItems` Query, paged | Postgres |
