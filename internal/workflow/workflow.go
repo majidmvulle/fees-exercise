@@ -363,6 +363,11 @@ func (r *billRun) close(ctx workflow.Context) (*feesv1.Bill, error) {
 // charge charges the bill's total and reports the outcome. Only a declined payment is FAILED: any other failure is
 // retried until the provider answers, and until then the bill shows the charge as PENDING.
 func (r *billRun) charge(ctx workflow.Context) feesv1.ChargeStatus {
+	// A zero total has nothing to collect, and providers refuse zero-amount charges.
+	if total := r.bill.GetTotal(); total.GetUnits() == 0 && total.GetNanos() == 0 {
+		return feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED
+	}
+
 	chargeCtx := workflow.WithActivityOptions(ctx, durableActivityOptions())
 
 	err := workflow.ExecuteActivity(chargeCtx, activities.ChargeBill, r.bill).Get(ctx, nil)
