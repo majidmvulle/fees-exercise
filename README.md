@@ -340,7 +340,8 @@ bill is `BILL_CLOSED`, closing it again succeeds, and CreateBill returns it rath
   about 7 events, 13 with a conversion), and the size keeps the invoice within one 2 MB payload when it is stored.
 - **Workflow changes must replay old histories.** Bills run for a month, so a change that makes the workflow decide
   differently goes behind `workflow.GetVersion`. A replay test runs recorded histories through the current code and
-  fails if a change isn't versioned.
+  fails if a change isn't versioned. Every limit is written into a bill's workflow input when it is created, and the
+  data converter ignores fields it doesn't know, so an older worker still reads the bills of a newer one.
 - **Temporal is traced through Encore.** The API's and the worker's Temporal clients record spans for workflows,
   Updates, Queries, signals and activities through Encore's tracer, so a request's trace continues into the worker, and
   the SDK's metrics go to Encore's meter. Alerting on them (on failed `StoreBill` attempts, say) is the deployment's to

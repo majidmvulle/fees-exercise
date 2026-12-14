@@ -180,7 +180,9 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - An earlier version continued as new when Temporal suggested it. That carried every line item through a 2 MB
     payload, could drop a Close signal that arrived in the same workflow task, and could be held off indefinitely by a
     steady stream of adds. Bounding the bill instead removes all three.
-- **Per-bill limits** are fixed into the workflow input at creation, like the grace period:
+- **Per-bill limits** are fixed into the workflow input at creation, like the grace period. CreateBill writes every
+  limit's value into the input, defaults included, so a default changed in the code applies to new bills only and an
+  existing bill's history replays with the values it started with:
   - `max_line_items` (default 2,500): with conversions on every fee that is about 32,500 events, under the hard limit
     with room for retries. A bill needing more fees per month is a reason to split it (by product, say), not to raise
     the cap.
@@ -219,6 +221,14 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   old branch stays until no bill that started before it remains open. `TestBillWorkflow_ReplaysRecordedHistories`
   replays recorded histories (`internal/workflow/testdata/histories`) through the current code, so such a change
   fails CI if it isn't versioned.
+  - The AddLineItem validator never runs on replay, but its handler does. Rules that depend only on the request (the
+    amount's precision and sign, in `checkRequest`) are the validator's alone and can change freely. The handler
+    re-checks only what other adds can change while a fee is converted: a repeated key, the bill's room and the
+    total (`checkLineItem`). Changing those rules, or `lineItemSizeBound`, needs `GetVersion`.
+  - All the service's Temporal clients, its workers and the replay test use one data converter
+    (`workflow.DataConverter`): the default, except that a ProtoJSON payload may carry fields this build doesn't know.
+    ProtoJSON names fields, so without that a worker would fail to decode the open bills of a newer build that added
+    a field, during a rolling deploy or after a rollback.
 - **This change was not versioned.** The change that made Temporal the only store of open bills (section 7) replaced
   every activity an open bill runs, so behind `GetVersion` the old branch would have been the whole old workflow. The
   service had never been deployed, so no history of the old workflow exists outside tests: the workflow was replaced
@@ -524,8 +534,10 @@ Code conventions:
 - **The protobuf messages are the domain types**, in the handler, workflow and storage alike. There is no
   parallel set of Go structs to keep in step.
   - Workflow-only data lives in `fees.workflow.v1`, which defines no service and is never exposed by the gateway.
-  - Temporal's default data converter stores proto messages as ProtoJSON, so workflow history stays readable (enum
-    names, not numbers). Proto's field numbering is what lets that history survive later contract changes.
+  - Temporal stores proto messages as ProtoJSON, so workflow history stays readable (enum names, not numbers).
+    ProtoJSON keys fields by name, not number, so a field must never be renamed. The service's data converter ignores
+    fields it doesn't know (section 6), so a field can be added, or removed, and payloads written before still
+    decode.
   - Postgres stores each enum value's `key` option (see section 7).
   - The one helper layer is `internal/money`, because `google.type.Money` has no arithmetic.
 - Tests are `package x_test` and exercise the exported API only.

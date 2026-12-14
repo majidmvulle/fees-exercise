@@ -64,6 +64,11 @@ intend to push; it must pass.
   `internal/workflow/testdata/histories` and fails if a change isn't versioned; don't regenerate those files to make
   it pass. When adding a history, export it with `temporal workflow show --output json` and replace the worker
   identity and the sticky task queue's host name with placeholders.
+- AddLineItem's validator doesn't run on replay; its handler does. A rule about the request alone goes in
+  `checkRequest`, which only the validator calls. `checkLineItem` and `lineItemSizeBound` run on replay, so changing
+  them needs `GetVersion`.
+- Every Temporal client, worker and replayer uses `workflow.DataConverter()`, which ignores unknown ProtoJSON fields.
+  Add fields to workflow messages; don't rename them.
 
 **Tests**
 - Tests live in the `_test` package (`testpackage` lint).

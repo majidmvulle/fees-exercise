@@ -595,6 +595,7 @@ func newBillTest(t *testing.T) *billTest {
 
 	env := suite.NewTestWorkflowEnvironment()
 	env.SetStartTime(startTime)
+	env.SetDataConverter(workflow.DataConverter())
 
 	activities := workflow.NewActivities(nil, nil, nil)
 	env.RegisterActivity(activities)
