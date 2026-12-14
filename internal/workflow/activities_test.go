@@ -187,16 +187,31 @@ func TestActivities_ConvertAmount(t *testing.T) {
 func TestActivities_ConvertAmountFails(t *testing.T) {
 	t.Parallel()
 
+	large := &moneypb.Money{CurrencyCode: gel, Units: 90_000_000_000}
+	// GEL 0.01 is USD 0.00385, which rounds to zero cents.
+	tiny := &moneypb.Money{CurrencyCode: gel, Nanos: 10_000_000}
+
 	tests := []struct {
 		name             string
+		amount           *moneypb.Money
 		rate             exchange.Rate
 		rateErr          error
 		wantNonRetryable bool
 	}{
-		{name: "provider down, retried", rateErr: exchange.ErrUnavailable},
-		{name: "no rate for the pair, not retried", rateErr: exchange.ErrUnsupportedPair, wantNonRetryable: true},
-		{name: "provider sent a bad rate, retried", rate: exchange.Rate{Value: "-1"}},
-		{name: "result too large, not retried", rate: exchange.Rate{Value: "1000000000000"}, wantNonRetryable: true},
+		{name: "provider down, retried", amount: large, rateErr: exchange.ErrUnavailable},
+		{
+			name: "no rate for the pair, not retried", amount: large, rateErr: exchange.ErrUnsupportedPair,
+			wantNonRetryable: true,
+		},
+		{name: "provider sent a bad rate, retried", amount: large, rate: exchange.Rate{Value: "-1"}},
+		{
+			name: "result too large, not retried", amount: large, rate: exchange.Rate{Value: "1000000000000"},
+			wantNonRetryable: true,
+		},
+		{
+			name: "result rounds to zero, not retried", amount: tiny, rate: exchange.Rate{Value: rateGELToUSD},
+			wantNonRetryable: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -210,7 +225,7 @@ func TestActivities_ConvertAmountFails(t *testing.T) {
 			rates.EXPECT().Rate(gomock.Any(), gel, usd).Return(tt.rate, tt.rateErr)
 
 			_, err := activities.ConvertAmount(t.Context(), &workflowv1.ConvertAmountInput{
-				Amount: &moneypb.Money{CurrencyCode: gel, Units: 90_000_000_000}, CurrencyCode: usd,
+				Amount: tt.amount, CurrencyCode: usd,
 			})
 			if err == nil {
 				t.Fatal("ConvertAmount succeeded, want an error")

@@ -301,8 +301,8 @@ which needs no key and publishes once a day; the worker keeps each currency's ra
 endpoint asks. A rate is handled as an exact decimal (`big.Rat`), never a float, and each converted line item is
 rounded half-to-even once, so the bill's total is the exact sum of its line items. The line item stores the amount as
 submitted, the rate and its publication time, so every conversion can be audited. A currency the provider doesn't
-quote is `INVALID_LINE_ITEM`; a provider that can't be reached is `UNAVAILABLE` with `EXCHANGE_RATE_UNAVAILABLE`, and the
-fee is not added.
+quote, or a fee that rounds to zero in the bill's currency, is `INVALID_LINE_ITEM`; a provider that can't be reached
+is `UNAVAILABLE` with `EXCHANGE_RATE_UNAVAILABLE`, and the fee is not added.
 
 **State in Postgres.** The workflow drives the state machine and stores only finished bills, and the schema refuses
 any row it could not produce: an open bill has no close or charge yet, a closed one has a close reason, a close time and a charge status, and a charge outcome

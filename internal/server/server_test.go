@@ -288,6 +288,15 @@ func TestNewMux_RejectsInvalidRequestsBeforeTheHandler(t *testing.T) {
 			name: "missing idempotency key", method: http.MethodPost, path: "/v1/bills/" + billID + "/line-items",
 			body: `{"description":"d","amount":{"currencyCode":"USD","units":"1"}}`,
 		},
+		{
+			// Postgres text cannot hold NUL, so the finished bill could never be stored.
+			name: "NUL in the description", method: http.MethodPost, path: "/v1/bills/" + billID + "/line-items",
+			body: `{"idempotencyKey":"k","description":"a\u0000b","amount":{"currencyCode":"USD","units":"1"}}`,
+		},
+		{
+			name: "newline in the idempotency key", method: http.MethodPost, path: "/v1/bills/" + billID + "/line-items",
+			body: `{"idempotencyKey":"k\n","description":"d","amount":{"currencyCode":"USD","units":"1"}}`,
+		},
 		{name: "page size over 200", method: http.MethodGet, path: "/v1/bills?pageSize=201"},
 	}
 

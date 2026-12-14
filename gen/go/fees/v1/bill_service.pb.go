@@ -473,9 +473,9 @@ type AddLineItemRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// bill_id is the bill to add the fee to.
 	BillId string `protobuf:"bytes,1,opt,name=bill_id,json=billId,proto3" json:"bill_id,omitempty"`
-	// idempotency_key is the caller's unique key for this fee; retries must reuse it.
+	// idempotency_key is the caller's unique key for this fee; retries must reuse it. It has no control characters.
 	IdempotencyKey string `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	// description says what the fee is for.
+	// description says what the fee is for, on one line: it has no control characters.
 	Description string `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
 	// amount is the fee: positive, in whole minor units of its currency, which may differ from the bill's.
 	Amount        *money.Money `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
@@ -831,13 +831,13 @@ const file_fees_v1_bill_service_proto_rawDesc = "" +
 	"page_token\x18\x05 \x01(\tR\tpageToken\"`\n" +
 	"\x11ListBillsResponse\x12#\n" +
 	"\x05bills\x18\x01 \x03(\v2\r.fees.v1.BillR\x05bills\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xb3\x02\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xe7\x03\n" +
 	"\x12AddLineItemRequest\x12!\n" +
-	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\x123\n" +
-	"\x0fidempotency_key\x18\x02 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\x80\x01R\x0eidempotencyKey\x12,\n" +
-	"\vdescription\x18\x03 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\x80\x02R\vdescription\x12\x96\x01\n" +
+	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\x12\x8c\x01\n" +
+	"\x0fidempotency_key\x18\x02 \x01(\tBc\xbaH`\xba\x01V\n" +
+	"\x15no_control_characters\x12#must not contain control characters\x1a\x18!this.matches(r'\\p{Cc}')r\x05\x10\x01\x18\x80\x01R\x0eidempotencyKey\x12\x85\x01\n" +
+	"\vdescription\x18\x03 \x01(\tBc\xbaH`\xba\x01V\n" +
+	"\x15no_control_characters\x12#must not contain control characters\x1a\x18!this.matches(r'\\p{Cc}')r\x05\x10\x01\x18\x80\x02R\vdescription\x12\x96\x01\n" +
 	"\x06amount\x18\x04 \x01(\v2\x12.google.type.MoneyBj\xbaHg\xba\x01a\n" +
 	"\x0famount_positive\x12\x17amount must be positive\x1a5this.units > 0 || (this.units == 0 && this.nanos > 0)\xc8\x01\x01R\x06amount\"h\n" +
 	"\x13AddLineItemResponse\x12.\n" +

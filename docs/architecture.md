@@ -110,6 +110,7 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
     work the same way through `payment.New` and `payments.provider`.
   - Rates stay decimal text and are computed as `big.Rat`, never floats. The converted amount is rounded half-to-even
     to the bill currency's minor unit, once per line item, so the bill's total is the exact sum of its line items.
+    A fee that rounds to zero (GEL 0.01 is USD 0.00385) is `INVALID_LINE_ITEM` and not retried.
   - The line item stores `original_amount`, `exchange_rate` and `exchange_rate_at` beside the converted `amount`, so
     every conversion can be audited and an invoice shows what was submitted.
   - A retried add with a known idempotency key returns the original line item before any rate is fetched, so a retry
@@ -431,13 +432,18 @@ that come from the running workflow carry no metadata; the request already names
 Validation happens in three layers:
 
 1. **Request shape: protovalidate**, before any handler runs. Rules live in `bill_service.proto` as annotations: UUID
-   bill IDs, the supported currencies, positive amounts, field lengths, the `billing_month` format, page size.
+   bill IDs, the supported currencies, positive amounts, field lengths, no control characters in idempotency keys
+   and descriptions, the `billing_month` format, page size.
    `connectrpc.com/validate` enforces them identically for gRPC, Connect and REST, and clients see them in the contract.
 2. **Business rules: Go**, in the handler and the workflow. These depend on the bill's state, which annotations
    can't see: the month has started, no sub-minor precision, overflow-checked sums, the bill is still open,
-   idempotency keys, conversion.
+   idempotency keys, conversion, and a converted fee that rounds to zero.
 3. **Storage: database constraints** as the last guard: unique keys, positive amounts and rates, and the state rules
    in section 7.
+
+A bill is stored once, at close and after the charge, and StoreBill is retried until it succeeds. A line item that
+Postgres refuses would therefore leave a charged bill unstored for good, so the first two layers must reject anything
+the third would: a NUL character (Postgres `text` cannot hold one) or a zero amount (`amount_minor > 0`).
 
 Tag-based Go validators (govalidator, go-playground/validator) were rejected: protoc-gen-go owns the generated
 structs, so tags could only be injected by post-processing the generated code or by copying every request into a
