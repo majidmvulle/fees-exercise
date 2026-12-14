@@ -25,8 +25,8 @@ var (
 	// ErrNotRunning is returned when a bill's workflow isn't running: it never existed, or it finished and stored the
 	// bill. The stored bill says which.
 	ErrNotRunning = errors.New("bill workflow is not running")
-	// ErrUnavailable is returned when the workflow didn't answer in time, typically because no worker is running, or
-	// when Temporal itself can't be reached.
+	// ErrUnavailable is returned when the workflow didn't answer in time, typically because no worker is running, when
+	// Temporal can't be reached or is throttling, or when the call was cancelled. A retry may succeed.
 	ErrUnavailable = errors.New("bill workflow did not answer in time")
 )
 
@@ -247,13 +247,14 @@ func classify(err error) error {
 		timedOut       *client.WorkflowUpdateServiceTimeoutOrCanceledError
 		unreachable    *serviceerror.Unavailable
 		deadline       *serviceerror.DeadlineExceeded
+		exhausted      *serviceerror.ResourceExhausted
 	)
 
 	switch {
 	case errors.As(err, &notFound), errors.As(err, &alreadyStarted):
 		return fmt.Errorf("%w: %w", ErrNotRunning, err)
-	case errors.As(err, &timedOut), errors.Is(err, context.DeadlineExceeded),
-		errors.As(err, &unreachable), errors.As(err, &deadline):
+	case errors.As(err, &timedOut), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled),
+		errors.As(err, &unreachable), errors.As(err, &deadline), errors.As(err, &exhausted):
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	default:
 		return err

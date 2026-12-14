@@ -30,6 +30,7 @@ const (
 	ReasonPeriodNotStarted        = "PERIOD_NOT_STARTED"
 	ReasonInvalidLineItem         = "INVALID_LINE_ITEM"
 	ReasonIdempotencyKeyReused    = "IDEMPOTENCY_KEY_REUSED"
+	ReasonIdempotencyKeyMismatch  = "IDEMPOTENCY_KEY_MISMATCH"
 	ReasonTooManyLineItems        = "TOO_MANY_LINE_ITEMS"
 	ReasonInvalidPageToken        = "INVALID_PAGE_TOKEN"
 	ReasonInvalidPeriod           = "INVALID_PERIOD"
@@ -43,7 +44,7 @@ var workflowRejections = map[string]workflowRejection{
 	workflow.ErrorTypePeriodNotStarted:        {connect.CodeFailedPrecondition, ReasonPeriodNotStarted},
 	workflow.ErrorTypeInvalidLineItem:         {connect.CodeInvalidArgument, ReasonInvalidLineItem},
 	workflow.ErrorTypeIdempotencyKeyReused:    {connect.CodeAlreadyExists, ReasonIdempotencyKeyReused},
-	workflow.ErrorTypeTooManyLineItems:        {connect.CodeResourceExhausted, ReasonTooManyLineItems},
+	workflow.ErrorTypeTooManyLineItems:        {connect.CodeFailedPrecondition, ReasonTooManyLineItems},
 	workflow.ErrorTypeExchangeRateUnavailable: {connect.CodeUnavailable, ReasonExchangeRateUnavailable},
 }
 
@@ -86,6 +87,12 @@ func billClosed(billID string) *connect.Error {
 func idempotencyKeyReused(billID string) *connect.Error {
 	return newError(connect.CodeAlreadyExists, ReasonIdempotencyKeyReused,
 		"the idempotency key was already used for a different line item", map[string]string{metadataBillID: billID})
+}
+
+// IdempotencyKeyMismatch is the error for an AddLineItem whose Idempotency-Key header and idempotency_key differ.
+func IdempotencyKeyMismatch() *connect.Error {
+	return newError(connect.CodeInvalidArgument, ReasonIdempotencyKeyMismatch,
+		"the Idempotency-Key header and the request's idempotency_key differ", nil)
 }
 
 // fromWorkflow returns what the client sees for an error from a bill workflow.

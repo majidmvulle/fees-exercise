@@ -362,7 +362,7 @@ func TestAddLineItem_MapsWorkflowErrors(t *testing.T) {
 			rejection(workflow.ErrorTypeIdempotencyKeyReused), connect.CodeAlreadyExists,
 			handler.ReasonIdempotencyKeyReused,
 		},
-		{rejection(workflow.ErrorTypeTooManyLineItems), connect.CodeResourceExhausted, handler.ReasonTooManyLineItems},
+		{rejection(workflow.ErrorTypeTooManyLineItems), connect.CodeFailedPrecondition, handler.ReasonTooManyLineItems},
 		{
 			rejection(workflow.ErrorTypeExchangeRateUnavailable), connect.CodeUnavailable,
 			handler.ReasonExchangeRateUnavailable,

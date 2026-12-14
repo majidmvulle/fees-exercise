@@ -202,6 +202,11 @@ message AddLineItemRequest {
       id: "amount_positive"
       message: "amount must be positive"
       expression: "this.units > 0 || (this.units == 0 && this.nanos > 0)"
+    },
+    (buf.validate.field).cel = {
+      id: "currency_supported"
+      message: "currency_code must be one of GEL, USD, OMR"
+      expression: "this.currency_code in ['GEL', 'USD', 'OMR']"
     }
   ];
 }
