@@ -321,7 +321,7 @@ Connect code and a `google.rpc.ErrorInfo` with a stable reason (`BILL_CLOSED`,
 `BILL_EXISTS`, `PERIOD_NOT_STARTED`, `IDEMPOTENCY_KEY_REUSED`, `EXCHANGE_RATE_UNAVAILABLE`, …) that clients branch on. A workflow that doesn't
 answer in time, usually because no worker is running, is `UNAVAILABLE`: a fee is never acknowledged unless the
 workflow has accepted it. REST error bodies leave out empty fields; successful responses show every field, empty or not. The full table
-is in [docs/architecture.md, section 8](docs/architecture.md#errors-decided).
+is in [docs/architecture.md, section 4](docs/architecture.md#errors).
 
 **When the workflow is gone.** Temporal deletes a finished workflow after its retention period (a day on the dev
 server). A workflow completes only after its bill is stored, so the API then answers from Postgres: a retry of a fee
@@ -381,5 +381,5 @@ migrations, tracing and `encore test` exist in both.
 ## Out of scope
 
 Authentication, authorisation and tenancy, a record of who added a fee, a real payment provider, a paid FX feed or
-bank-set rates, credits and refunds, and tax. [docs/architecture.md, section 9](docs/architecture.md#9-deliberately-out-of-scope) explains what
+bank-set rates, credits and refunds, and tax. [docs/architecture.md, section 11](docs/architecture.md#11-deliberately-out-of-scope) explains what
 each would take.
