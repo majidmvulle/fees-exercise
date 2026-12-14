@@ -164,10 +164,14 @@ func TestNewMux_CloseBillREST(t *testing.T) {
 	billService.EXPECT().CloseBill(gomock.Any(), protoEq(&feesv1.CloseBillRequest{BillId: billID})).
 		Return(&feesv1.CloseBillResponse{}, nil)
 
-	status, _ := doREST(t, srv, http.MethodPost, "/v1/bills/"+billID+":close", "{}")
+	response := sendREST(t, srv, http.MethodPost, "/v1/bills/"+billID+":close", "{}", nil)
 
-	// The close finishes asynchronously; the response only says the request was delivered.
-	assertStatus(t, http.StatusAccepted, status)
+	// The close finishes asynchronously; the response says the request was delivered and where to read the bill.
+	assertStatus(t, http.StatusAccepted, response.status)
+
+	if got, want := response.header.Get("Location"), "/v1/bills/"+billID; got != want {
+		t.Errorf("Location = %q, want %q", got, want)
+	}
 }
 
 func TestNewMux_CreateBillThatCreatesIsCreated(t *testing.T) {

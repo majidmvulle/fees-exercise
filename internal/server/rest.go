@@ -9,7 +9,7 @@ import (
 type statusWriter struct {
 	http.ResponseWriter
 
-	accepted    bool
+	location    string
 	wroteHeader bool
 }
 
@@ -18,7 +18,8 @@ type statusWriter struct {
 //
 //   - A POST whose response carries a Location header created that resource: 201 Created. The handler sets Location
 //     only when it created something, so repeating a create, which returns the existing resource, stays 200.
-//   - A POST to a ":close" custom method only starts the close, which completes asynchronously: 202 Accepted.
+//   - A POST to a ":close" custom method only starts the close, which completes asynchronously: 202 Accepted, with a
+//     Location pointing at the bill, where GetBill shows the total once it is closed.
 //
 // Errors pass through untouched.
 func restStatus(next http.Handler) http.Handler {
@@ -29,8 +30,12 @@ func restStatus(next http.Handler) http.Handler {
 			return
 		}
 
-		accepted := strings.HasSuffix(request.URL.Path, ":close")
-		next.ServeHTTP(&statusWriter{ResponseWriter: w, accepted: accepted}, request)
+		writer := &statusWriter{ResponseWriter: w}
+		if bill, closing := strings.CutSuffix(request.URL.Path, ":close"); closing {
+			writer.location = bill
+		}
+
+		next.ServeHTTP(writer, request)
 	})
 }
 
@@ -46,8 +51,10 @@ func (w *statusWriter) WriteHeader(status int) {
 
 	if status == http.StatusOK {
 		switch {
-		case w.accepted:
+		case w.location != "":
 			status = http.StatusAccepted
+
+			w.Header().Set("Location", w.location)
 		case w.Header().Get("Location") != "":
 			status = http.StatusCreated
 		}
