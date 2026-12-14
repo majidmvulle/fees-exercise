@@ -231,6 +231,12 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - The SDK's `temporal_activity_execution_failed` counts every failed attempt by activity type. An alert on it for
     `ChargeBill` or `StoreBill` over several minutes is the page for a bill that can't be charged or stored; the
     alert itself belongs to the deployment's monitoring, not this repository.
+- **Manual recovery.** A workflow an operator terminates or cancels ends without storing its bill, so the bill leaves
+  ListBills and its reads, AddLineItem and CloseBill answer `BILL_NOT_FOUND`; its fees survive only in that history,
+  and `temporal workflow reset` to a workflow task before the terminate or cancel reopens it until retention deletes
+  the history. A workflow stuck on a non-determinism error stays running, so ListBills still shows it and CloseBill
+  still answers 202, but its Queries and Updates fail until a worker with the fix (a `GetVersion` branch) replays the
+  task.
 - **Versioning.** Bills stay open for a month or more, so a worker deployed mid-period replays histories its
   predecessor wrote. A change that makes the workflow decide differently goes behind `workflow.GetVersion`, and its
   old branch stays until no bill that started before it remains open. `TestBillWorkflow_ReplaysRecordedHistories`
