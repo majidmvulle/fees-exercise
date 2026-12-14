@@ -57,42 +57,6 @@ func TestActivities_StoreBillTracesEachAttempt(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // The span recorder is process-wide, so the test can't share the process with another one.
-func TestActivities_ChargeBillTracesEachAttempt(t *testing.T) {
-	spans := tracingtest.Install(t)
-
-	ctrl := gomock.NewController(t)
-	payments := NewMockPaymentProvider(ctrl)
-	activities := workflow.NewActivities(NewMockBillStore(ctrl), payments, NewMockExchangeRates(ctrl))
-
-	var suite testsuite.WorkflowTestSuite
-
-	env := suite.NewTestActivityEnvironment()
-	env.RegisterActivity(activities)
-
-	bill := newBill(t)
-
-	payments.EXPECT().Charge(gomock.Any(), gomock.Any()).Return(errors.New("provider timed out"))
-
-	if _, err := env.ExecuteActivity(activities.ChargeBill, bill); err == nil {
-		t.Fatal("ChargeBill succeeded, want the provider's error")
-	}
-
-	span := spans.Find(t, "charge_bill")
-
-	if id, _ := span.Attr("bill.id"); id.AsString() != bill.GetId() {
-		t.Errorf("span bill.id = %q, want %q", id.AsString(), bill.GetId())
-	}
-
-	if attempt, _ := span.Attr("attempt"); attempt.AsInt64() != 1 {
-		t.Errorf("span attempt = %d, want 1", attempt.AsInt64())
-	}
-
-	if span.StatusCode != codes.Error {
-		t.Errorf("span status = %v, want an error", span.StatusCode)
-	}
-}
-
 func TestActivities_StoreBillPassesTheFinishedBillToTheStore(t *testing.T) {
 	t.Parallel()
 

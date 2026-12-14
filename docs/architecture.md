@@ -225,9 +225,8 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   recording through Encore's tracer, and send the SDK's metrics to Encore's meter (`workflow.Instrument`):
   - Every workflow start, Update, Query and signal the API sends is a span, and the trace context travels in
     Temporal's headers, so a request's trace continues into the workflow, its activities and their Postgres queries.
-  - Each `ChargeBill` and `StoreBill` attempt is a `charge_bill` or `store_bill` span with the bill's ID and the
-    attempt number, its error recorded. From the sixth attempt, about a minute of failing, each failure is also logged
-    as a warning with the trace's IDs.
+  - Each `StoreBill` attempt is a `store_bill` span with the bill's ID and the attempt number, its error recorded.
+    From the sixth attempt, about a minute of failing, each failure is also logged as a warning with the trace's IDs.
   - The SDK's `temporal_activity_execution_failed` counts every failed attempt by activity type. An alert on it for
     `ChargeBill` or `StoreBill` over several minutes is the page for a bill that can't be charged or stored; the
     alert itself belongs to the deployment's monitoring, not this repository.
