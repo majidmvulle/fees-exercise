@@ -67,6 +67,10 @@ port and prints it.
 The examples use REST. Every response field is shown in ProtoJSON, so amounts are `google.type.Money`: whole `units`
 plus `nanos` (billionths).
 
+`scripts/try-api.sh` runs every route and error below against the local stack and reports each check. It needs `curl`
+and `jq`; with the Temporal CLI it also closes bills by signalling their workflows, since the API closes a bill only
+once its month has ended (`--no-temporal` skips that part).
+
 **Open a bill** for a month, in the currency the customer is charged in. Months are calendar months in UTC. The bill
 ID is derived from the customer and the month, so a customer has one bill per month: repeating the call returns the
 same bill, and asking for the same month in another currency is `ALREADY_EXISTS`. The first call answers
