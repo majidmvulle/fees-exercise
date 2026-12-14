@@ -232,21 +232,24 @@ func TestActivities_ConvertAmountFails(t *testing.T) {
 		amount           *moneypb.Money
 		rate             exchange.Rate
 		rateErr          error
-		wantNonRetryable bool
+		wantNonRetryable string // The error type of a failure that isn't retried, or empty for one that is.
 	}{
 		{name: "provider down, retried", amount: large, rateErr: exchange.ErrUnavailable},
 		{
 			name: "no rate for the pair, not retried", amount: large, rateErr: exchange.ErrUnsupportedPair,
-			wantNonRetryable: true,
+			wantNonRetryable: workflow.ErrorTypeInvalidLineItem,
 		},
-		{name: "provider sent a bad rate, retried", amount: large, rate: exchange.Rate{Value: "-1"}},
+		{
+			name: "provider sent a bad rate, not retried", amount: large, rate: exchange.Rate{Value: "-1"},
+			wantNonRetryable: workflow.ErrorTypeExchangeRateUnavailable,
+		},
 		{
 			name: "result too large, not retried", amount: large, rate: exchange.Rate{Value: "1000000000000"},
-			wantNonRetryable: true,
+			wantNonRetryable: workflow.ErrorTypeInvalidLineItem,
 		},
 		{
 			name: "result rounds to zero, not retried", amount: tiny, rate: exchange.Rate{Value: rateGELToUSD},
-			wantNonRetryable: true,
+			wantNonRetryable: workflow.ErrorTypeInvalidLineItem,
 		},
 	}
 
@@ -267,16 +270,22 @@ func TestActivities_ConvertAmountFails(t *testing.T) {
 				t.Fatal("ConvertAmount succeeded, want an error")
 			}
 
-			var appErr *temporal.ApplicationError
-
-			nonRetryable := errors.As(err, &appErr) && appErr.NonRetryable() &&
-				appErr.Type() == workflow.ErrorTypeInvalidLineItem
-			if nonRetryable != tt.wantNonRetryable {
-				t.Errorf("ConvertAmount error = %v, want non-retryable %s: %t", err, workflow.ErrorTypeInvalidLineItem,
+			if nonRetryable := nonRetryableType(err); nonRetryable != tt.wantNonRetryable {
+				t.Errorf("ConvertAmount error = %v, non-retryable type %q, want %q", err, nonRetryable,
 					tt.wantNonRetryable)
 			}
 		})
 	}
+}
+
+// nonRetryableType returns the type of err if it is a non-retryable application error, or empty if it isn't.
+func nonRetryableType(err error) string {
+	var appErr *temporal.ApplicationError
+	if errors.As(err, &appErr) && appErr.NonRetryable() {
+		return appErr.Type()
+	}
+
+	return ""
 }
 
 func TestWorkflowID(t *testing.T) {

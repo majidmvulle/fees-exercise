@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/majidmvulle/fees-exercise/internal/client/openerapi"
+	"github.com/majidmvulle/fees-exercise/internal/money"
 )
 
 //go:generate go tool mockgen -source=openerapi.go -destination=mocks_openerapi_test.go -package=exchange_test -mock_names=latestRates=MockLatestRates
@@ -50,7 +51,11 @@ func (p *OpenERAPI) Rate(ctx context.Context, from, to string) (Rate, error) {
 
 	value, ok := latest.Rates[to]
 	if !ok {
-		return Rate{}, fmt.Errorf("%w: %s to %s", ErrUnsupportedPair, from, to)
+		if _, err := money.CurrencyFromCode(to); err != nil {
+			return Rate{}, fmt.Errorf("%w: %s to %s", ErrUnsupportedPair, from, to)
+		}
+
+		return Rate{}, fmt.Errorf("%w: the %s rates have no %s rate", ErrUnavailable, from, to)
 	}
 
 	return Rate{Value: value, PublishedAt: latest.LastUpdate}, nil
@@ -80,9 +85,22 @@ func (p *OpenERAPI) latest(ctx context.Context, from string) (*openerapi.Latest,
 		expiresAt = p.now().Add(fallbackLifetime)
 	}
 
-	p.mu.Lock()
-	p.cache[from] = snapshot{latest: latest, expiresAt: expiresAt}
-	p.mu.Unlock()
+	if quotesEverySupported(latest) { // An answer missing one is degraded: fetch again next time.
+		p.mu.Lock()
+		p.cache[from] = snapshot{latest: latest, expiresAt: expiresAt}
+		p.mu.Unlock()
+	}
 
 	return latest, nil
+}
+
+// quotesEverySupported reports whether latest has a rate for every currency the service bills in.
+func quotesEverySupported(latest *openerapi.Latest) bool {
+	for _, currency := range money.SupportedCurrencies() {
+		if _, ok := latest.Rates[currency.String()]; !ok {
+			return false
+		}
+	}
+
+	return true
 }

@@ -49,6 +49,7 @@ type Client struct {
 type latestResponse struct {
 	Result             string                 `json:"result"`
 	ErrorType          string                 `json:"error-type"`
+	BaseCode           string                 `json:"base_code"`
 	TimeLastUpdateUnix int64                  `json:"time_last_update_unix"`
 	TimeNextUpdateUnix int64                  `json:"time_next_update_unix"`
 	Rates              map[string]json.Number `json:"rates"`
@@ -111,6 +112,10 @@ func decode(response *http.Response, base string) (*latestResponse, error) {
 	if response.StatusCode != http.StatusOK || answer.Result != "success" {
 		return nil, fmt.Errorf("%w: status %d, result %q, error type %q", ErrRequestFailed, response.StatusCode,
 			answer.Result, answer.ErrorType)
+	}
+
+	if answer.BaseCode != base {
+		return nil, fmt.Errorf("%w: asked for %s rates, got %q", ErrRequestFailed, base, answer.BaseCode)
 	}
 
 	return &answer, nil
