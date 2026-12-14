@@ -69,7 +69,7 @@ func (w *statusWriter) Write(body []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 
-	return w.ResponseWriter.Write(body) //nolint:wrapcheck // A ResponseWriter's errors are passed on as they are.
+	return w.ResponseWriter.Write(body)
 }
 
 // Unwrap gives http.ResponseController the underlying writer, for flushing and deadlines.

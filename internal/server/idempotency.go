@@ -44,7 +44,7 @@ func idempotencyKeyInterceptor() connect.ServerInterceptor {
 // differs from the header's is ambiguous, so it is rejected rather than either key being picked.
 func (s *idempotencyKeyStream) Receive(msg any) error {
 	if err := s.ServerStream.Receive(msg); err != nil {
-		return err //nolint:wrapcheck // Receive's errors, such as io.EOF, must reach the caller unchanged.
+		return err // Receive's errors, such as io.EOF, must reach the caller unchanged.
 	}
 
 	request, ok := msg.(*feesv1.AddLineItemRequest)

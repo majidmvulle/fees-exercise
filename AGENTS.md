@@ -79,7 +79,7 @@ intend to push; it must pass.
 
 **Lint**
 - golangci-lint is strict (`.golangci.yml`, 120-character lines). Fix the code rather than relaxing the config.
-- `//nolint` only with the linter named and a reason after `//`, as in the three existing uses.
+- `//nolint` only with the linter named and a reason after `//`, as in the existing uses. `nolintlint` checks both.
 
 ## Git and pull requests
 

@@ -579,8 +579,9 @@ Code conventions:
 - **golangci-lint v2.16.0**, the first release that reads Go 1.27.4 export data.
   - Strict thresholds: cyclop 10, gocognit 10, nestif 5, lll 120, plus varnamelen, wsl_v5, testpackage and exhaustive.
   - `errcheck`, `govet`, `staticcheck` and `unused` are on, and test files are linted so `testpackage` applies.
-  - Three `nolint` comments, each with its reason: two `nilnil` returns where nil means "none" and is not an error,
-    and the currency table's magic numbers. Test files are exempt from `cyclop`.
+  - `nolint` comments name their linter and give a reason, which `nolintlint` enforces. In production code they are
+    three `nilnil` returns where nil means "none" and is not an error, and the currency table's magic numbers. Test
+    files are exempt from `cyclop`.
 - **buf lint** (STANDARD + COMMENTS) and **buf breaking** against `main`.
 - **govulncheck** and `go vet`.
 - **Generated code check**: `buf generate` and `go generate` (mocks) leave no diff.
