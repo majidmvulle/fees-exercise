@@ -64,6 +64,15 @@ type currentBillCase struct {
 	want   *feesv1.Bill
 }
 
+// closeBillCase is a CloseBill request at a time, the calls it should make and the error it should get.
+type closeBillCase struct {
+	name       string
+	at         time.Time
+	expect     func(ht *handlerTest)
+	wantCode   connect.Code
+	wantReason string
+}
+
 func TestCreateBill_StartsTheWorkflowWithTheDefaultsApplied(t *testing.T) {
 	t.Parallel()
 
@@ -460,35 +469,80 @@ func TestAddLineItem_ExplainsAWorkflowThatIsNotRunning(t *testing.T) {
 func TestCloseBill(t *testing.T) {
 	t.Parallel()
 
-	ht := newHandlerTest(t)
-	ht.workflows.EXPECT().Close(gomock.Any(), billID).Return(nil)
+	tests := closeBillCases(t)
 
-	if _, err := ht.handler.CloseBill(t.Context(), &feesv1.CloseBillRequest{BillId: billID}); err != nil {
-		t.Errorf("CloseBill: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ht := newHandlerTestAt(t, tt.at)
+			tt.expect(ht)
+
+			_, err := ht.handler.CloseBill(t.Context(), &feesv1.CloseBillRequest{BillId: billID})
+			if tt.wantReason == "" {
+				if err != nil {
+					t.Errorf("CloseBill: %v", err)
+				}
+
+				return
+			}
+
+			assertError(t, err, tt.wantCode, tt.wantReason)
+		})
 	}
 }
 
-func TestCloseBill_OfAClosedBillSucceeds(t *testing.T) {
-	t.Parallel()
+// closeBillCases returns TestCloseBill's cases.
+func closeBillCases(t *testing.T) []closeBillCase {
+	t.Helper()
 
-	ht := newHandlerTest(t)
-	ht.workflows.EXPECT().Close(gomock.Any(), billID).Return(notRunning())
-	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(closedBill(t), nil)
-
-	if _, err := ht.handler.CloseBill(t.Context(), &feesv1.CloseBillRequest{BillId: billID}); err != nil {
-		t.Errorf("CloseBill: %v", err)
+	return []closeBillCase{
+		{
+			name: "as the month ends", at: periodEnd,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(openBill(t), nil)
+				ht.workflows.EXPECT().Close(gomock.Any(), billID).Return(nil)
+			},
+		},
+		{
+			// A scheduler that closes the current month by mistake must not end its billing.
+			name: "before the month ends", at: periodEnd.Add(-time.Second),
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(openBill(t), nil)
+			},
+			wantCode: connect.CodeFailedPrecondition, wantReason: handler.ReasonPeriodNotEnded,
+		},
+		{
+			name: "already closed and stored", at: now,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(nil, notRunning())
+				ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(closedBill(t), nil)
+			},
+		},
+		{
+			name: "missing", at: now,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(nil, notRunning())
+				ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
+			},
+			wantCode: connect.CodeNotFound, wantReason: handler.ReasonBillNotFound,
+		},
+		{
+			name: "finished between the check and the signal", at: periodEnd,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(openBill(t), nil)
+				ht.workflows.EXPECT().Close(gomock.Any(), billID).Return(notRunning())
+				ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(closedBill(t), nil)
+			},
+		},
+		{
+			name: "Temporal unavailable", at: periodEnd,
+			expect: func(ht *handlerTest) {
+				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(nil, workflow.ErrUnavailable)
+			},
+			wantCode: connect.CodeUnavailable, wantReason: handler.ReasonWorkflowUnavailable,
+		},
 	}
-}
-
-func TestCloseBill_OfAMissingBillIsNotFound(t *testing.T) {
-	t.Parallel()
-
-	ht := newHandlerTest(t)
-	ht.workflows.EXPECT().Close(gomock.Any(), billID).Return(notRunning())
-	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
-
-	_, err := ht.handler.CloseBill(t.Context(), &feesv1.CloseBillRequest{BillId: billID})
-	assertError(t, err, connect.CodeNotFound, handler.ReasonBillNotFound)
 }
 
 func TestGetBill_ReadsWhereTheBillIs(t *testing.T) {

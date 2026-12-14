@@ -28,6 +28,7 @@ const (
 	ReasonBillExists              = "BILL_EXISTS"
 	ReasonBillClosed              = "BILL_CLOSED"
 	ReasonPeriodNotStarted        = "PERIOD_NOT_STARTED"
+	ReasonPeriodNotEnded          = "PERIOD_NOT_ENDED"
 	ReasonInvalidLineItem         = "INVALID_LINE_ITEM"
 	ReasonIdempotencyKeyReused    = "IDEMPOTENCY_KEY_REUSED"
 	ReasonIdempotencyKeyMismatch  = "IDEMPOTENCY_KEY_MISMATCH"
@@ -81,6 +82,12 @@ func billClosed(billID string) *connect.Error {
 	return newError(connect.CodeFailedPrecondition, ReasonBillClosed, "the bill is closed", map[string]string{
 		metadataBillID: billID,
 	})
+}
+
+// periodNotEnded is the error for a close asked of a bill before its month has ended.
+func periodNotEnded(billID string) *connect.Error {
+	return newError(connect.CodeFailedPrecondition, ReasonPeriodNotEnded, "the bill's month has not ended",
+		map[string]string{metadataBillID: billID})
 }
 
 // idempotencyKeyReused is the error for an idempotency key the bill already holds for a different line item.

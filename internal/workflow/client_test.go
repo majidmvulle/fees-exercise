@@ -260,6 +260,60 @@ func TestClient_ListRunningBillsReadsAMemoWithFieldsItDoesNotKnow(t *testing.T) 
 	}
 }
 
+func TestClient_DescribeReadsTheMemoOfARunningBill(t *testing.T) {
+	t.Parallel()
+
+	bill := newBill(t)
+
+	payload, err := workflow.DataConverter().ToPayload(bill)
+	if err != nil {
+		t.Fatalf("encoding the memo: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		status  enumspb.WorkflowExecutionStatus
+		want    *feesv1.Bill
+		wantErr error
+	}{
+		{name: "running", status: enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, want: bill},
+		{name: "finished", status: enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, wantErr: workflow.ErrNotRunning},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			temporalClient := NewMockClient(gomock.NewController(t))
+			temporalClient.EXPECT().DescribeWorkflow(gomock.Any(), workflow.WorkflowID("bill-1"), "").
+				Return(&client.WorkflowExecutionDescription{RawResponse: &workflowservice.DescribeWorkflowExecutionResponse{
+					WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{
+						Status: tt.status,
+						Memo:   &commonpb.Memo{Fields: map[string]*commonpb.Payload{workflow.MemoBill: payload}},
+					},
+				}}, nil)
+
+			got, err := workflow.NewClient(temporalClient, taskQueue).Describe(t.Context(), "bill-1")
+			if !errors.Is(err, tt.wantErr) || !proto.Equal(got, tt.want) {
+				t.Errorf("Describe = %v, %v; want %v, %v", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestClient_DescribeOfAMissingBillIsNotRunning(t *testing.T) {
+	t.Parallel()
+
+	temporalClient := NewMockClient(gomock.NewController(t))
+	temporalClient.EXPECT().DescribeWorkflow(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nil, serviceerror.NewNotFound("workflow not found"))
+
+	_, err := workflow.NewClient(temporalClient, taskQueue).Describe(t.Context(), "bill-1")
+	if !errors.Is(err, workflow.ErrNotRunning) {
+		t.Errorf("Describe error = %v, want %v", err, workflow.ErrNotRunning)
+	}
+}
+
 func TestClient_ClassifiesTemporalErrors(t *testing.T) {
 	t.Parallel()
 

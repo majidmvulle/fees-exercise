@@ -8,6 +8,7 @@ import (
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
@@ -175,18 +176,43 @@ func (c *Client) ListRunningBills(
 	bills := make([]*feesv1.Bill, 0, len(response.GetExecutions()))
 
 	for _, execution := range response.GetExecutions() {
-		var bill feesv1.Bill
-
-		payload := execution.GetMemo().GetFields()[MemoBill]
-		if err := dataConverter.FromPayload(payload, &bill); err != nil {
-			return nil, nil, fmt.Errorf("decoding the bill of workflow %s: %w", execution.GetExecution().GetWorkflowId(),
-				err)
+		bill, err := memoBill(execution)
+		if err != nil {
+			return nil, nil, err
 		}
 
-		bills = append(bills, &bill)
+		bills = append(bills, bill)
 	}
 
 	return bills, response.GetNextPageToken(), nil
+}
+
+// Describe returns the bill as its running workflow last recorded it in the memo, or ErrNotRunning once the workflow
+// has finished. Temporal answers it without a worker.
+func (c *Client) Describe(ctx context.Context, billID string) (*feesv1.Bill, error) {
+	description, err := c.temporal.DescribeWorkflow(ctx, WorkflowID(billID), "")
+	if err != nil {
+		return nil, classify(err)
+	}
+
+	execution := description.RawResponse.GetWorkflowExecutionInfo()
+	if execution.GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
+		return nil, ErrNotRunning
+	}
+
+	return memoBill(execution)
+}
+
+// memoBill decodes the bill a workflow keeps in its memo.
+func memoBill(execution *workflowpb.WorkflowExecutionInfo) (*feesv1.Bill, error) {
+	var bill feesv1.Bill
+
+	payload := execution.GetMemo().GetFields()[MemoBill]
+	if err := dataConverter.FromPayload(payload, &bill); err != nil {
+		return nil, fmt.Errorf("decoding the bill of workflow %s: %w", execution.GetExecution().GetWorkflowId(), err)
+	}
+
+	return &bill, nil
 }
 
 // runningBillsQuery returns the visibility query for running bill workflows matching the request's filters. The

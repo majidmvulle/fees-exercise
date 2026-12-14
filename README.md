@@ -122,7 +122,8 @@ curl -s "http://api.localhost:4000/v1/customers/cust_42/bills:current"
 ```
 
 **Close it.** This sends the Close signal and answers `202 Accepted` once it is delivered; the bill then freezes its
-line items and charges the customer. Quote the URL: in zsh, `$BILL:c` would be read as a modifier.
+line items and charges the customer. Before the bill's month ends it fails with `PERIOD_NOT_ENDED`, so the steps below
+that need a closed bill work once the month is over. Quote the URL: in zsh, `$BILL:c` would be read as a modifier.
 
 ```bash
 curl -s -X POST "http://api.localhost:4000/v1/bills/${BILL}:close" -d '{}'
@@ -276,7 +277,7 @@ then on every read comes from Postgres, which remains the record after Temporal 
    anything is written. A fee in another currency is converted by an activity, so the rate is recorded in the
    workflow's history and a replay reuses it. The Update handler then adds the item to the workflow's state; it is
    durable once the Update completes.
-3. `CloseBill` sends the Close signal. A timer at period end plus the grace period sends the same close if no signal
+3. `CloseBill` sends the Close signal, once the month has ended. A timer at period end plus the grace period sends the same close if no signal
    arrives; whichever comes first wins. The workflow waits for adds already in flight and freezes the line items.
 4. The workflow charges the bill. The bill stays CLOSED; `charge_status` reports the payment separately.
 5. The workflow stores the finished bill in Postgres and completes. The store retries without limit, since the bill
