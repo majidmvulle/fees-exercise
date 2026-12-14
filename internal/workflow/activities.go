@@ -75,8 +75,10 @@ func NewActivities(store billStore, payments paymentProvider, rates exchangeRate
 	return &Activities{store: store, payments: payments, rates: rates}
 }
 
-// ConvertAmount converts a fee into the bill's currency at the current rate. A fee the provider has no rate for, or
-// whose conversion does not fit, fails at once instead of being retried.
+// ConvertAmount converts a fee into the bill's currency at the current rate. A fee the provider has no rate for,
+// whose conversion does not fit, or which is worth less than half the bill currency's minor unit and so rounds to
+// zero, fails at once instead of being retried. A zero line item would also never be stored: Postgres requires a
+// positive amount, and the finished bill could not be written.
 func (a *Activities) ConvertAmount(
 	ctx context.Context, input *workflowv1.ConvertAmountInput,
 ) (*workflowv1.ConvertAmountResult, error) {
@@ -101,6 +103,12 @@ func (a *Activities) ConvertAmount(
 	if err != nil {
 		return nil, temporal.NewNonRetryableApplicationError("the fee cannot be converted", ErrorTypeInvalidLineItem,
 			err)
+	}
+
+	// Convert returns a valid amount in the bill's currency, so MinorUnits cannot fail on it.
+	if minorUnits, _ := money.MinorUnits(converted); minorUnits <= 0 {
+		return nil, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("the fee is worth less than the smallest unit of %s", to), ErrorTypeInvalidLineItem, nil)
 	}
 
 	return &workflowv1.ConvertAmountResult{

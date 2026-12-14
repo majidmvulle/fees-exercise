@@ -171,16 +171,30 @@ message ListBillsResponse {
 message AddLineItemRequest {
   // bill_id is the bill to add the fee to.
   string bill_id = 1 [(buf.validate.field).string.uuid = true];
-  // idempotency_key is the caller's unique key for this fee; retries must reuse it.
-  string idempotency_key = 2 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 128
-  }];
-  // description says what the fee is for.
-  string description = 3 [(buf.validate.field).string = {
-    min_len: 1
-    max_len: 256
-  }];
+  // idempotency_key is the caller's unique key for this fee; retries must reuse it. It has no control characters.
+  string idempotency_key = 2 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 128
+    },
+    (buf.validate.field).cel = {
+      id: "no_control_characters"
+      message: "must not contain control characters"
+      expression: "!this.matches(r'\\p{Cc}')"
+    }
+  ];
+  // description says what the fee is for, on one line: it has no control characters.
+  string description = 3 [
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 256
+    },
+    (buf.validate.field).cel = {
+      id: "no_control_characters"
+      message: "must not contain control characters"
+      expression: "!this.matches(r'\\p{Cc}')"
+    }
+  ];
   // amount is the fee: positive, in whole minor units of its currency, which may differ from the bill's.
   google.type.Money amount = 4 [
     (buf.validate.field).required = true,
