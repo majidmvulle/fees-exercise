@@ -86,6 +86,21 @@ func (mr *MockBillWorkflowsMockRecorder) Close(ctx, billID any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Close", reflect.TypeOf((*MockBillWorkflows)(nil).Close), ctx, billID)
 }
 
+// Describe mocks base method.
+func (m *MockBillWorkflows) Describe(ctx context.Context, billID string) (*feesv1.Bill, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Describe", ctx, billID)
+	ret0, _ := ret[0].(*feesv1.Bill)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Describe indicates an expected call of Describe.
+func (mr *MockBillWorkflowsMockRecorder) Describe(ctx, billID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Describe", reflect.TypeOf((*MockBillWorkflows)(nil).Describe), ctx, billID)
+}
+
 // Initialise mocks base method.
 func (m *MockBillWorkflows) Initialise(ctx context.Context, input *workflowv1.BillWorkflowInput) (*workflowv1.InitialiseResult, error) {
 	m.ctrl.T.Helper()

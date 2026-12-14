@@ -48,6 +48,7 @@ type billWorkflows interface {
 	AddLineItem(ctx context.Context, request *feesv1.AddLineItemRequest) (*feesv1.AddLineItemResponse, error)
 	Close(ctx context.Context, billID string) error
 	Bill(ctx context.Context, billID string) (*feesv1.Bill, error)
+	Describe(ctx context.Context, billID string) (*feesv1.Bill, error)
 	ListLineItems(
 		ctx context.Context, request *feesv1.ListBillLineItemsRequest, pageSize int32,
 	) (*feesv1.ListBillLineItemsResponse, error)
@@ -280,15 +281,23 @@ func (h *BillHandler) ListBillLineItems(
 	return response, nil
 }
 
-// CloseBill asks the bill's workflow to close the bill, and returns once it has the request. Closing a bill that is
-// already closed succeeds.
+// CloseBill asks the bill's workflow to close the bill, and returns once it has the request. A bill closes before its
+// month ends only when the request says close_early; closing a bill that is already closed succeeds.
 func (h *BillHandler) CloseBill(
 	ctx context.Context, request *feesv1.CloseBillRequest,
 ) (*feesv1.CloseBillResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.settings().WorkflowTimeout)
 	defer cancel()
 
-	err := h.workflows.Close(ctx, request.GetBillId())
+	bill, err := h.workflows.Describe(ctx, request.GetBillId())
+	if err == nil {
+		if !request.GetCloseEarly() && h.now().Before(bill.GetPeriodEndAt().AsTime()) {
+			return nil, periodNotEnded(request.GetBillId())
+		}
+
+		err = h.workflows.Close(ctx, request.GetBillId())
+	}
+
 	if errors.Is(err, workflow.ErrNotRunning) {
 		if err := h.notRunning(ctx, request.GetBillId()); err != nil {
 			return nil, err
