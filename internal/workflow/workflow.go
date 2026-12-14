@@ -133,10 +133,8 @@ func (r *billRun) initialise(workflow.Context) (*workflowv1.InitialiseResult, er
 	return &workflowv1.InitialiseResult{Bill: proto.CloneOf(r.bill), Created: created}, nil
 }
 
-// validateAddLineItem decides whether to accept a line item. It runs before the handler and must not change state.
-// Replay never runs validators for Updates the history shows as accepted, so the rules only it applies (checkRequest,
-// the closed bill, the month) can change without workflow.GetVersion. Rules the handler applies too (checkLineItem)
-// run again on replay, and changing them needs it.
+// validateAddLineItem decides whether to accept a line item, without changing state. It never runs on replay, so
+// its own rules can change freely; checkLineItem also runs in the handler, so changing it needs workflow.GetVersion.
 func (r *billRun) validateAddLineItem(ctx workflow.Context, request *feesv1.AddLineItemRequest) error {
 	if _, duplicate, err := r.duplicateOf(request); duplicate || err != nil {
 		return err
@@ -258,9 +256,8 @@ func (r *billRun) duplicateResponse(index int, err error) (*feesv1.AddLineItemRe
 	return r.lineItemResponse(r.lineItems[index]), nil
 }
 
-// checkLineItem checks an accepted line item against the bill as it is now, which may have changed since the
-// validator ran: other items may have been added while this one was converted. It runs in the handler, so on replay
-// too, and applies only rules whose inputs the history fixes: the items already added and the bill's limits.
+// checkLineItem re-checks an accepted line item in the handler, since other adds may land while it converts. It
+// runs on replay.
 func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, duplicate bool, err error) {
 	if index, duplicate, err := r.duplicateOf(request); duplicate || err != nil {
 		return index, duplicate, err
@@ -288,8 +285,7 @@ func (r *billRun) duplicateOf(request *feesv1.AddLineItemRequest) (index int, du
 	return 0, false, nil
 }
 
-// checkRequest checks what a new line item's request says on its own: an amount in whole minor units of its
-// currency, and positive. Only the validator applies it.
+// checkRequest checks the request alone: a positive amount in whole minor units. Only the validator calls it.
 func checkRequest(request *feesv1.AddLineItemRequest) error {
 	minorUnits, err := money.MinorUnits(request.GetAmount())
 	if err != nil {
@@ -303,8 +299,8 @@ func checkRequest(request *feesv1.AddLineItemRequest) error {
 	return nil
 }
 
-// checkRoom checks that the bill has room for a new line item: under its limits on line items and their size, and
-// with a total that won't overflow. A fee in another currency is checked against the total only once it is converted.
+// checkRoom checks the bill's limits and that the total won't overflow. A fee in another currency is checked against
+// the total once converted.
 func (r *billRun) checkRoom(request *feesv1.AddLineItemRequest) error {
 	amount := request.GetAmount()
 

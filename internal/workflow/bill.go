@@ -83,9 +83,8 @@ func WorkflowID(billID string) string {
 	return "bill-" + billID
 }
 
-// LimitsWithDefaults returns the limits with each unset value replaced by its default. CreateBill applies it before
-// starting a bill's workflow, so the input carries every limit's value: a default changed later applies to new bills
-// only, and replaying an existing bill's history decides with the values it started with.
+// LimitsWithDefaults fills each unset limit with its default. CreateBill puts the result in the workflow input, so
+// changing a default never alters a bill already running.
 func LimitsWithDefaults(limits *workflowv1.Limits) *workflowv1.Limits {
 	withDefaults := &workflowv1.Limits{
 		MaxLineItems:      limits.GetMaxLineItems(),

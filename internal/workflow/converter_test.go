@@ -15,8 +15,7 @@ import (
 func TestDataConverter_ReadsPayloadsWithFieldsItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 
-	// A newer build added a field, and a bill it started is now read by this one: during a rolling deploy, or after
-	// a rollback.
+	// A newer build added a field.
 	input := &workflowv1.BillWorkflowInput{Bill: newBill(t), Limits: &workflowv1.Limits{MaxLineItems: 10}}
 	payload := withUnknownField(t, input)
 
@@ -33,7 +32,7 @@ func TestDataConverter_ReadsPayloadsWithFieldsItDoesNotKnow(t *testing.T) {
 func TestDataConverter_WritesWhatTheDefaultWrites(t *testing.T) {
 	t.Parallel()
 
-	// Histories recorded with the default converter must replay, and payloads this one writes must read the same way.
+	// Existing histories must still replay.
 	input := &workflowv1.BillWorkflowInput{Bill: newBill(t)}
 
 	ours, err := workflow.DataConverter().ToPayload(input)

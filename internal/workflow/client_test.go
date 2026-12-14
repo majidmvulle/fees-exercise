@@ -242,7 +242,7 @@ func TestClient_ListRunningBillsReadsAMemoWithFieldsItDoesNotKnow(t *testing.T) 
 	temporalClient := NewMockClient(ctrl)
 	bill := newBill(t)
 
-	// The bill's workflow runs on a newer build, which added a field to Bill.
+	// A newer build added a field to Bill.
 	memo := &commonpb.Memo{Fields: map[string]*commonpb.Payload{workflow.MemoBill: withUnknownField(t, bill)}}
 	response := &workflowservice.ListWorkflowExecutionsResponse{
 		Executions: []*workflowpb.WorkflowExecutionInfo{{Memo: memo}},
