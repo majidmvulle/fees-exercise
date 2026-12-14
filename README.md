@@ -288,7 +288,8 @@ then on every read comes from Postgres, which remains the record after Temporal 
 - The bill ID is a UUIDv5 of the customer and the month's start. A repeated CreateBill reaches the same workflow and
   returns the same bill; a conflicting one (different currency or grace period) is `ALREADY_EXISTS`.
 - Line items carry a client idempotency key, in the body or the `Idempotency-Key` header. A retry returns the original
-  without fetching a new rate; the same key for a different item is `ALREADY_EXISTS`.
+  without fetching a new rate, even after the bill has closed; the same key for a different item is `ALREADY_EXISTS`.
+  A retry must go to the same bill ID as the first attempt: keys are unique per bill.
 - The charge is passed the whole bill; a real provider would use the bill ID as its idempotency key.
 
 **Money.** `google.type.Money` on the wire and in workflow state; `int64` minor units for arithmetic, with overflow
@@ -319,8 +320,9 @@ workflow has accepted it. REST error bodies leave out empty fields; successful r
 is in [docs/architecture.md, section 8](docs/architecture.md#errors-decided).
 
 **When the workflow is gone.** Temporal deletes a finished workflow after its retention period (a day on the dev
-server). A workflow completes only after its bill is stored, so the API then answers from Postgres: a fee for that
-bill is `BILL_CLOSED`, closing it again succeeds, and CreateBill returns it rather than opening it again.
+server). A workflow completes only after its bill is stored, so the API then answers from Postgres: a retry of a fee
+the bill holds returns the stored line item, a new fee is `BILL_CLOSED`, closing it again succeeds, and CreateBill
+returns the bill rather than opening it again.
 
 ## Trade-offs and known edges
 

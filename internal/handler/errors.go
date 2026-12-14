@@ -82,6 +82,12 @@ func billClosed(billID string) *connect.Error {
 	})
 }
 
+// idempotencyKeyReused is the error for an idempotency key the bill already holds for a different line item.
+func idempotencyKeyReused(billID string) *connect.Error {
+	return newError(connect.CodeAlreadyExists, ReasonIdempotencyKeyReused,
+		"the idempotency key was already used for a different line item", map[string]string{metadataBillID: billID})
+}
+
 // fromWorkflow returns what the client sees for an error from a bill workflow.
 func fromWorkflow(ctx context.Context, err error) *connect.Error {
 	var appErr *temporal.ApplicationError

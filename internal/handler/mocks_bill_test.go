@@ -171,6 +171,21 @@ func (mr *MockBillStoreMockRecorder) GetBill(ctx, billID any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBill", reflect.TypeOf((*MockBillStore)(nil).GetBill), ctx, billID)
 }
 
+// GetLineItem mocks base method.
+func (m *MockBillStore) GetLineItem(ctx context.Context, billID, idempotencyKey string) (*feesv1.LineItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetLineItem", ctx, billID, idempotencyKey)
+	ret0, _ := ret[0].(*feesv1.LineItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetLineItem indicates an expected call of GetLineItem.
+func (mr *MockBillStoreMockRecorder) GetLineItem(ctx, billID, idempotencyKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetLineItem", reflect.TypeOf((*MockBillStore)(nil).GetLineItem), ctx, billID, idempotencyKey)
+}
+
 // ListBillLineItems mocks base method.
 func (m *MockBillStore) ListBillLineItems(ctx context.Context, request *feesv1.ListBillLineItemsRequest) (*feesv1.ListBillLineItemsResponse, error) {
 	m.ctrl.T.Helper()

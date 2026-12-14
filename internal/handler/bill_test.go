@@ -387,18 +387,53 @@ func TestAddLineItem_MapsWorkflowErrors(t *testing.T) {
 	}
 }
 
+func TestAddLineItem_ARetryAfterTheBillFinishedGetsTheStoredLineItem(t *testing.T) {
+	t.Parallel()
+
+	// The first attempt's answer was lost, and the bill closed, charged and was stored before the client retried.
+	ht := newHandlerTest(t)
+	request := addRequest()
+	bill := closedBill(t)
+	item := storedLineItem(request)
+
+	ht.workflows.EXPECT().AddLineItem(gomock.Any(), gomock.Any()).Return(nil, notRunning())
+	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(bill, nil)
+	ht.store.EXPECT().GetLineItem(gomock.Any(), billID, request.GetIdempotencyKey()).Return(item, nil)
+
+	response, err := ht.handler.AddLineItem(t.Context(), request)
+	if err != nil {
+		t.Fatalf("AddLineItem: %v", err)
+	}
+
+	assertProtoEqual(t, &feesv1.AddLineItemResponse{LineItem: item, Bill: bill}, response)
+}
+
 func TestAddLineItem_ExplainsAWorkflowThatIsNotRunning(t *testing.T) {
 	t.Parallel()
 
+	request := addRequest()
+	otherDescription := storedLineItem(request)
+	otherDescription.Description = "Another fee"
+	otherAmount := storedLineItem(request)
+	otherAmount.OriginalAmount = &moneypb.Money{CurrencyCode: usd, Units: 16}
+
 	tests := []struct {
 		name       string
-		stored     *feesv1.Bill
-		storeErr   error
+		billErr    error
+		stored     *feesv1.LineItem
+		itemErr    error
 		wantCode   connect.Code
 		wantReason string
 	}{
-		{"closed bill", closedBill(t), nil, connect.CodeFailedPrecondition, handler.ReasonBillClosed},
-		{"no such bill", nil, repository.ErrNotFound, connect.CodeNotFound, handler.ReasonBillNotFound},
+		{name: "no such bill", billErr: repository.ErrNotFound, wantCode: connect.CodeNotFound,
+			wantReason: handler.ReasonBillNotFound},
+		{name: "closed bill, new key", itemErr: repository.ErrNotFound, wantCode: connect.CodeFailedPrecondition,
+			wantReason: handler.ReasonBillClosed},
+		{name: "key used for another description", stored: otherDescription, wantCode: connect.CodeAlreadyExists,
+			wantReason: handler.ReasonIdempotencyKeyReused},
+		{name: "key used for another amount", stored: otherAmount, wantCode: connect.CodeAlreadyExists,
+			wantReason: handler.ReasonIdempotencyKeyReused},
+		{name: "store fails", itemErr: errors.New("connection reset"), wantCode: connect.CodeInternal},
 	}
 
 	for _, tt := range tests {
@@ -407,9 +442,16 @@ func TestAddLineItem_ExplainsAWorkflowThatIsNotRunning(t *testing.T) {
 
 			ht := newHandlerTest(t)
 			ht.workflows.EXPECT().AddLineItem(gomock.Any(), gomock.Any()).Return(nil, notRunning())
-			ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(tt.stored, tt.storeErr)
 
-			_, err := ht.handler.AddLineItem(t.Context(), addRequest())
+			if tt.billErr != nil {
+				ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, tt.billErr)
+			} else {
+				ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(closedBill(t), nil)
+				ht.store.EXPECT().GetLineItem(gomock.Any(), billID, request.GetIdempotencyKey()).
+					Return(tt.stored, tt.itemErr)
+			}
+
+			_, err := ht.handler.AddLineItem(t.Context(), request)
 			assertError(t, err, tt.wantCode, tt.wantReason)
 		})
 	}
@@ -843,6 +885,20 @@ func closedBill(t *testing.T) *feesv1.Bill {
 	bill.Status = feesv1.BillStatus_BILL_STATUS_CLOSED
 
 	return bill
+}
+
+// storedLineItem is the line item Postgres holds for request, added when the bill was open.
+func storedLineItem(request *feesv1.AddLineItemRequest) *feesv1.LineItem {
+	return &feesv1.LineItem{
+		Id:             "0194f2a0-0000-7000-8000-000000000001",
+		BillId:         request.GetBillId(),
+		IdempotencyKey: request.GetIdempotencyKey(),
+		Description:    request.GetDescription(),
+		Amount:         proto.CloneOf(request.GetAmount()),
+		OriginalAmount: proto.CloneOf(request.GetAmount()),
+		ExchangeRate:   "1",
+		CreatedAt:      timestamppb.New(now),
+	}
 }
 
 func rejection(errorType string) error {

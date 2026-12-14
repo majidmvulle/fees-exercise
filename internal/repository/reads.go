@@ -92,6 +92,24 @@ func (s *Store) ListBills(ctx context.Context, request *feesv1.ListBillsRequest)
 	return response, nil
 }
 
+// GetLineItem returns the stored line item a bill holds under an idempotency key, or ErrNotFound if the bill is not
+// stored or holds no such line item.
+func (s *Store) GetLineItem(ctx context.Context, billID, idempotencyKey string) (*feesv1.LineItem, error) {
+	row := s.read.QueryRow(ctx, `select `+lineItemColumns+` from bills_line_items
+		where bill_id = $1 and idempotency_key = $2`, billID, idempotencyKey)
+
+	item, err := scanLineItem(row)
+	if errors.Is(err, postgres.ErrNoRows) {
+		return nil, fmt.Errorf("line item %q of bill %s: %w", idempotencyKey, billID, ErrNotFound)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("getting line item %q of bill %s: %w", idempotencyKey, billID, err)
+	}
+
+	return item, nil
+}
+
 // ListBillLineItems returns one page of a stored bill's line items in the order they were added, or ErrNotFound if
 // the bill is not stored. They are ordered by created_at, the workflow's clock when each was added, which never goes
 // back within a bill; the ID only breaks ties. The ID alone would follow the worker's clock, which can.
