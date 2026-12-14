@@ -82,6 +82,9 @@ func TestClient_LatestFails(t *testing.T) {
 			wantErr: openerapi.ErrRequestFailed},
 		{name: "garbled answer", status: http.StatusOK, body: `{"result":`, base: usd,
 			wantErr: openerapi.ErrRequestFailed},
+		{name: "rates of another base", status: http.StatusOK,
+			body: `{"result":"success","base_code":"EUR","rates":{"USD":1.05}}`, base: usd,
+			wantErr: openerapi.ErrRequestFailed},
 	}
 
 	for _, tt := range tests {

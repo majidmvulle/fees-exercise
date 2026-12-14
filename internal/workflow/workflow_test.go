@@ -271,6 +271,7 @@ func TestBillWorkflow_RejectsLineItemsOnceClosing(t *testing.T) {
 	bt.allowStorage()
 	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).After(time.Hour).Return(nil)
 
+	bt.addAt(time.Second, firstFee, feeText, usdAmount(t, 100))
 	bt.signalCloseAt(time.Minute)
 	outcome := bt.addAt(10*time.Minute, "late-fee", "Late fee", usdAmount(t, 100))
 
@@ -278,8 +279,8 @@ func TestBillWorkflow_RejectsLineItemsOnceClosing(t *testing.T) {
 
 	assertRejected(t, outcome, workflow.ErrorTypeBillClosed)
 
-	if bill.GetLineItemCount() != 0 {
-		t.Errorf("line_item_count = %d, want 0", bill.GetLineItemCount())
+	if bill.GetLineItemCount() != 1 {
+		t.Errorf("line_item_count = %d, want 1", bill.GetLineItemCount())
 	}
 }
 
@@ -464,12 +465,28 @@ func TestBillWorkflow_MarksADeclinedChargeFailed(t *testing.T) {
 
 	declined := temporal.NewNonRetryableApplicationError("declined", workflow.ErrorTypePaymentDeclined, nil)
 	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).Return(declined)
+	bt.addAt(time.Second, firstFee, feeText, usdAmount(t, 100))
 	bt.signalCloseAt(time.Minute)
 
 	bill := bt.run()
 
 	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_FAILED)
 	bt.env.AssertNumberOfCalls(t, "ChargeBill", 1)
+}
+
+func TestBillWorkflow_DoesNotChargeAZeroTotal(t *testing.T) {
+	t.Parallel()
+
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+	bt.signalCloseAt(time.Minute)
+
+	bill := bt.run()
+
+	assertTotal(t, bill.GetTotal(), 0)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
+	bt.env.AssertActivityNumberOfCalls(t, "ChargeBill", 0)
+	bt.env.AssertNumberOfCalls(t, "StoreBill", 1)
 }
 
 func TestBillWorkflow_RetriesTheChargeUntilTheProviderAnswers(t *testing.T) {
@@ -486,6 +503,7 @@ func TestBillWorkflow_RetriesTheChargeUntilTheProviderAnswers(t *testing.T) {
 	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).
 		After(9 * time.Second).Return(errors.New("provider timed out")).Times(failures)
 	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).Return(nil).Once()
+	bt.addAt(time.Second, firstFee, feeText, usdAmount(t, 100))
 	bt.signalCloseAt(time.Minute)
 
 	bill := bt.run()

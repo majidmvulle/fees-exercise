@@ -121,7 +121,7 @@ CI (`.github/workflows`) runs on every pull request and on pushes to `main`:
 - golangci-lint is strict (`.golangci.yml`): cyclop 10, gocognit 10, nestif 5, lll 120, plus varnamelen, wsl_v5,
   testpackage and exhaustive. Test files are linted too, and are exempt from cyclop. Fix the code rather than
   relaxing the config.
-- `//nolint` only with the linter named and a reason after `//`, as in the three existing uses.
+- `//nolint` only with the linter named and a reason after `//`, as in the existing uses. `nolintlint` checks both.
 
 ## Git and pull requests
 

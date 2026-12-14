@@ -31,8 +31,8 @@ func newRESTCodec(resolver connectproto.TypeResolver) vanguard.RESTCodec {
 // so a Status is always an error body.
 func (c *restCodec) MarshalWrite(ctx context.Context, dst io.Writer, msg any) error {
 	if _, isError := msg.(*status.Status); isError {
-		return c.errors.MarshalWrite(ctx, dst, msg) //nolint:wrapcheck // The codec's errors are passed on as they are.
+		return c.errors.MarshalWrite(ctx, dst, msg)
 	}
 
-	return c.JSONCodec.MarshalWrite(ctx, dst, msg) //nolint:wrapcheck // As above.
+	return c.JSONCodec.MarshalWrite(ctx, dst, msg)
 }

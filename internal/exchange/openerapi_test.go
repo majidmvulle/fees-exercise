@@ -15,6 +15,7 @@ import (
 const (
 	gel = "GEL"
 	usd = "USD"
+	omr = "OMR"
 )
 
 // published and nextUpdate are the times the mocked endpoint reports.
@@ -25,10 +26,18 @@ var (
 
 func usdRates() *openerapi.Latest {
 	return &openerapi.Latest{
-		Rates:      map[string]string{usd: "1", gel: "2.594149"},
+		Rates:      map[string]string{usd: "1", gel: "2.594149", omr: "0.384497"},
 		LastUpdate: published,
 		NextUpdate: nextUpdate,
 	}
+}
+
+// partialUSDRates is a degraded answer: it lacks OMR, which the service bills in.
+func partialUSDRates() *openerapi.Latest {
+	latest := usdRates()
+	delete(latest.Rates, omr)
+
+	return latest
 }
 
 func TestOpenERAPI_Rate(t *testing.T) {
@@ -90,6 +99,23 @@ func TestOpenERAPI_KeepsRatesWithoutANextUpdateForAWhile(t *testing.T) {
 		if _, err := provider.Rate(t.Context(), usd, gel); err != nil {
 			t.Fatalf("Rate: %v", err)
 		}
+	}
+}
+
+func TestOpenERAPI_DoesNotKeepAPartialAnswer(t *testing.T) {
+	t.Parallel()
+
+	client := NewMockLatestRates(gomock.NewController(t))
+	client.EXPECT().Latest(gomock.Any(), usd).Return(partialUSDRates(), nil).Times(2)
+
+	provider := exchange.NewOpenERAPI(client, func() time.Time { return published })
+
+	if _, err := provider.Rate(t.Context(), usd, omr); !errors.Is(err, exchange.ErrUnavailable) {
+		t.Errorf("Rate(USD, OMR) error = %v, want %v", err, exchange.ErrUnavailable)
+	}
+
+	if _, err := provider.Rate(t.Context(), usd, gel); err != nil {
+		t.Errorf("Rate(USD, GEL): %v", err)
 	}
 }
 

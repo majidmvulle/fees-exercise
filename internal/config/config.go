@@ -2,12 +2,20 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"time"
 
 	encoreconfig "sdk.encore.dev/v2/config"
 )
 
+// maxDefaultCloseGracePeriod is the longest default grace period: the longest CreateBill accepts for one bill.
+const maxDefaultCloseGracePeriod = 7 * 24 * time.Hour
+
 var fees = encoreconfig.New[Fees]("fees")
+
+// ErrInvalid is returned by Validate for a setting outside its range.
+var ErrInvalid = errors.New("invalid setting")
 
 // Fees holds the service's settings.
 type Fees struct {
@@ -57,6 +65,21 @@ type Temporal struct {
 // Get returns the current settings. They can change while the service runs; read them when needed, not once.
 func Get() Fees {
 	return fees.Get()
+}
+
+// Validate checks the settings Encore's schema can't: a positive workflow_timeout, and a default_close_grace_period
+// no longer than CreateBill accepts.
+func (f Fees) Validate() error {
+	if f.WorkflowTimeout.Duration <= 0 {
+		return fmt.Errorf("%w: workflow_timeout is %s, want more than 0", ErrInvalid, f.WorkflowTimeout.Duration)
+	}
+
+	if grace := f.DefaultCloseGracePeriod.Duration; grace < 0 || grace > maxDefaultCloseGracePeriod {
+		return fmt.Errorf("%w: default_close_grace_period is %s, want 0 to %s", ErrInvalid, grace,
+			maxDefaultCloseGracePeriod)
+	}
+
+	return nil
 }
 
 // DurationOf returns d as a time.Duration.

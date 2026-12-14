@@ -92,8 +92,9 @@ func (a *Activities) ConvertAmount(
 	}
 
 	value, err := money.ParseRate(rate.Value)
-	if err != nil {
-		return nil, fmt.Errorf("the %s to %s rate: %w", from, to, err)
+	if err != nil { // A malformed rate parses no better on a retry.
+		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("the %s to %s rate", from, to),
+			ErrorTypeExchangeRateUnavailable, err)
 	}
 
 	converted, err := money.Convert(input.GetAmount(), value, to)

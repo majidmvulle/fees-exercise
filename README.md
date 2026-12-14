@@ -355,7 +355,8 @@ returns the bill rather than opening it again.
 - **A charge is retried until the provider answers.** Only a decline marks the bill FAILED; a timeout or outage
   leaves the outcome unknown, so the charge keeps retrying, backing off to once a minute, and the bill shows its
   charge as PENDING meanwhile. The bill ID is the provider's idempotency key, so a retry never charges twice. A
-  provider that never answers keeps the bill's workflow open. Zero-total bills are still charged.
+  provider that never answers keeps the bill's workflow open. A zero-total bill isn't sent to the provider: its charge
+  is SUCCEEDED at once.
 - **REST status codes are set by a small middleware.** Vanguard maps the gRPC contract and answers every success with
   200; the middleware turns a create that created something into 201 with `Location` and a close into 202 with
   `Location`. gRPC and Connect clients see their protocols' own success codes.

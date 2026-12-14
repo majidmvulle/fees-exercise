@@ -560,7 +560,6 @@ still can. The log records what happened to a bill, not who caused it (section 1
 - **The replay test covers only recorded paths.** An unversioned workflow change on a path none of the recorded
   histories takes passes CI and can break bills that are open when it is deployed (section 8).
 - **One bill per customer per month, in one currency.** A customer charged in two currencies needs two customer IDs.
-- **Zero-total bills are still charged.**
 
 ## 11. Deliberately out of scope
 
