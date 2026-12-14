@@ -50,7 +50,7 @@ gRPC-Web through the `api` gateway.
 charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the outcome:
 
            PENDING
-              │ charge activity (retried within the charge retry window)
+              │ charge activity (retried until the provider answers)
        ┌──────┴───────┐
        ▼              ▼
    SUCCEEDED        FAILED      (charge_completed_at records when, for either outcome)
@@ -189,14 +189,16 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
     six-byte escape). The bound is computed, not measured, because ProtoJSON varies its whitespace from run to run and
     a measured size could decide differently on replay.
   - Past either, AddLineItem fails with `TooManyLineItems` (`RESOURCE_EXHAUSTED`, HTTP 429).
-  - `charge_retry_window` (default 2 minutes, short for demos): how long a failing charge is retried, with backoff up to
-    10s between attempts, before the bill is marked `FAILED`. A declined payment fails at once.
 - Workflow code is deterministic: no `time.Now`, no map iteration order in output, and line items kept in a slice.
 - Activities:
   - `ConvertAmount`: the exchange rate and converted amount for a fee in another currency (section 4). A caller is
     waiting, so it gives up after three attempts and the Update fails with `EXCHANGE_RATE_UNAVAILABLE`.
-  - `ChargeBill`: mocked payment provider, retried with backoff within the charge retry window. It is passed the
-    whole bill; a real provider must use the bill ID as its idempotency key. The fake ignores it.
+  - `ChargeBill`: mocked payment provider. It is passed the whole bill; a real provider must use the bill ID as its
+    idempotency key. Only a declined payment is final: it fails at once and the bill is `FAILED`. Any other failure,
+    a timeout included, leaves the outcome unknown, so the charge retries without limit, backing off to one attempt a
+    minute, and the bill shows `PENDING` until the provider answers. Marking it `FAILED` after a deadline could record
+    a charge that went through, and with the workflow finished nothing would ever look at it again; because the bill
+    ID is the idempotency key, a retry can't take the money twice.
   - `StoreBill`: writes the finished bill, its line items and its lifecycle events to Postgres in one transaction. No
     caller is waiting, so it retries without limit, backing off to one attempt a minute; the workflow completes only
     after it has succeeded. Giving up would be worse: the bill has been charged, and once Temporal's retention deleted
@@ -205,11 +207,12 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   recording through Encore's tracer, and send the SDK's metrics to Encore's meter (`workflow.Instrument`):
   - Every workflow start, Update, Query and signal the API sends is a span, and the trace context travels in
     Temporal's headers, so a request's trace continues into the workflow, its activities and their Postgres queries.
-  - Each `StoreBill` attempt is a `store_bill` span with the bill's ID and the attempt number, its error recorded.
-    From the sixth attempt, about a minute of failing, each failure is also logged as a warning with the trace's IDs.
+  - Each `ChargeBill` and `StoreBill` attempt is a `charge_bill` or `store_bill` span with the bill's ID and the
+    attempt number, its error recorded. From the sixth attempt, about a minute of failing, each failure is also logged
+    as a warning with the trace's IDs.
   - The SDK's `temporal_activity_execution_failed` counts every failed attempt by activity type. An alert on it for
-    `StoreBill` over several minutes is the page for a bill that can't be stored; the alert itself belongs to the
-    deployment's monitoring, not this repository.
+    `ChargeBill` or `StoreBill` over several minutes is the page for a bill that can't be charged or stored; the
+    alert itself belongs to the deployment's monitoring, not this repository.
 - **Versioning.** Bills stay open for a month or more, so a worker deployed mid-period replays histories its
   predecessor wrote. A change that makes the workflow decide differently goes behind `workflow.GetVersion`, and its
   old branch stays until no bill that started before it remains open. `TestBillWorkflow_ReplaysRecordedHistories`
@@ -220,6 +223,9 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   service had never been deployed, so no history of the old workflow exists outside tests: the workflow was replaced
   in place and its recorded histories were recorded again. Once the service is deployed, a change like this needs
   `GetVersion`, or a new workflow type registered beside the old one until the old type's bills have closed.
+  Removing the charge retry window was not versioned either, for the same reason: its limit was part of each bill's
+  workflow input, which the default data converter refuses to decode once the field is gone, so the histories were
+  recorded again.
 
 ## 7. State and storage (Decided)
 
@@ -540,7 +546,7 @@ Code conventions:
 - **Tests:**
   - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, late Update rejection, a Close
     signal never lost, no state change when a conversion fails, the paged `LineItems` Query, storing the finished
-    bill until it succeeds, charge declines and the retry window.
+    bill until it succeeds, charge declines and charges retried until the provider answers.
   - A replay test that runs recorded histories through the current workflow code (section 6, versioning).
   - Handler and workflow client tests with GoMock.
   - Repository tests with `encoretest`, run through `encore test`.

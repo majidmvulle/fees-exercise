@@ -54,7 +54,6 @@ func currentSettings() handler.Settings {
 	return handler.Settings{
 		DefaultCloseGracePeriod: config.DurationOf(fees.DefaultCloseGracePeriod),
 		MaxLineItems:            fees.MaxLineItems,
-		ChargeRetryWindow:       config.DurationOf(fees.ChargeRetryWindow),
 		WorkflowTimeout:         config.DurationOf(fees.WorkflowTimeout),
 	}
 }

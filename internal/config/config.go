@@ -15,8 +15,6 @@ type Fees struct {
 	DefaultCloseGracePeriod encoreconfig.Duration `json:"default_close_grace_period"`
 	// MaxLineItems is the most line items one bill accepts.
 	MaxLineItems int32 `config:"min=1,max=100000" json:"max_line_items"`
-	// ChargeRetryWindow is how long a failing charge is retried.
-	ChargeRetryWindow encoreconfig.Duration `json:"charge_retry_window"`
 	// WorkflowTimeout bounds how long the API waits on a bill workflow.
 	WorkflowTimeout encoreconfig.Duration `json:"workflow_timeout"`
 	// Temporal says where the bill workflows run.

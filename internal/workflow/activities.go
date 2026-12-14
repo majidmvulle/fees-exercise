@@ -22,8 +22,8 @@ import (
 //go:generate go tool mockgen -source=activities.go -destination=mocks_activities_test.go -package=workflow_test -mock_names=billStore=MockBillStore,paymentProvider=MockPaymentProvider,exchangeRates=MockExchangeRates
 
 // Retry settings. A conversion a caller waits on gives up after a few attempts, so the API can answer UNAVAILABLE
-// within its timeout; storing the finished bill retries until it succeeds; the charge backs off to 10s between
-// attempts.
+// within its timeout. Charging and storing the finished bill retry until they succeed, backing off to a minute
+// between attempts.
 const (
 	conversionAttemptTimeout = 5 * time.Second
 	conversionFirstRetry     = 200 * time.Millisecond
@@ -31,13 +31,10 @@ const (
 	durableAttemptTimeout    = 10 * time.Second
 	durableFirstRetry        = time.Second
 	durableMaxRetryInterval  = time.Minute
-	chargeAttemptTimeout     = 10 * time.Second
-	chargeFirstRetry         = time.Second
-	chargeMaxRetryInterval   = 10 * time.Second
 	retryBackoffCoefficient  = 2
-	// storeBillWarnAttempts is the StoreBill attempt from which a failure is logged as a warning: by then it has been
-	// failing for about a minute, longer than a database restart or failover takes.
-	storeBillWarnAttempts = 6
+	// durableWarnAttempts is the ChargeBill or StoreBill attempt from which a failure is logged as a warning: by then
+	// it has been failing for about a minute, longer than a restart or failover takes.
+	durableWarnAttempts = 6
 )
 
 // ErrPaymentDeclined is returned by a payment provider when the charge was refused and retrying cannot help.
@@ -112,15 +109,12 @@ func (a *Activities) ConvertAmount(
 
 // StoreBill stores the finished bill with all its line items. The workflow retries it until it succeeds, however
 // long that takes: the bill has been charged, and Postgres is its only lasting record. Each attempt is a span with
-// the bill's ID and the attempt number, and from storeBillWarnAttempts on each failure is also logged as a warning,
+// the bill's ID and the attempt number, and from durableWarnAttempts on each failure is also logged as a warning,
 // so a bill that can't be stored is seen in traces and logs as well as in the SDK's failure metric.
 func (a *Activities) StoreBill(ctx context.Context, input *workflowv1.StoreBillInput) error {
 	billID := input.GetBill().GetId()
 
-	attempt := int32(1)
-	if activity.IsActivity(ctx) {
-		attempt = activity.GetInfo(ctx).Attempt
-	}
+	attempt := activityAttempt(ctx)
 
 	ctx, span := tracing.Start(ctx, "store_bill")
 	defer span.End()
@@ -130,7 +124,7 @@ func (a *Activities) StoreBill(ctx context.Context, input *workflowv1.StoreBillI
 	if err := a.store.StoreBill(ctx, input.GetBill(), input.GetLineItems()); err != nil {
 		span.RecordError(err)
 
-		if attempt >= storeBillWarnAttempts {
+		if attempt >= durableWarnAttempts {
 			slog.WarnContext(ctx, "a finished bill still can't be stored; its workflow keeps retrying",
 				"bill_id", billID, "attempt", attempt, "error", err)
 		}
@@ -141,18 +135,45 @@ func (a *Activities) StoreBill(ctx context.Context, input *workflowv1.StoreBillI
 	return nil
 }
 
-// ChargeBill charges the bill's total. A declined payment fails at once instead of being retried.
+// ChargeBill charges the bill's total. A declined payment fails at once instead of being retried. Any other failure,
+// a timeout included, leaves the outcome unknown, so the workflow retries it until the provider answers: the provider
+// is keyed on the bill's ID, so a retry never takes the money twice. Each attempt is a span with the bill's ID and
+// the attempt number, and from durableWarnAttempts on each failure is also logged as a warning, so a charge that
+// can't get an answer is seen in traces and logs.
 func (a *Activities) ChargeBill(ctx context.Context, bill *feesv1.Bill) error {
+	attempt := activityAttempt(ctx)
+
+	ctx, span := tracing.Start(ctx, "charge_bill")
+	defer span.End()
+
+	span.SetAttributes(tracing.String("bill.id", bill.GetId()), tracing.Int("attempt", int(attempt)))
+
 	err := a.payments.Charge(ctx, bill)
+	if err == nil {
+		return nil
+	}
+
+	span.RecordError(err)
+
 	if errors.Is(err, ErrPaymentDeclined) {
 		return temporal.NewNonRetryableApplicationError("payment declined", ErrorTypePaymentDeclined, err)
 	}
 
-	if err != nil {
-		return fmt.Errorf("charging bill %s: %w", bill.GetId(), err)
+	if attempt >= durableWarnAttempts {
+		slog.WarnContext(ctx, "a closed bill's charge still has no answer; its workflow keeps retrying",
+			"bill_id", bill.GetId(), "attempt", attempt, "error", err)
 	}
 
-	return nil
+	return fmt.Errorf("charging bill %s: %w", bill.GetId(), err)
+}
+
+// activityAttempt returns the attempt number of the activity running in ctx, or 1 outside Temporal.
+func activityAttempt(ctx context.Context) int32 {
+	if !activity.IsActivity(ctx) {
+		return 1
+	}
+
+	return activity.GetInfo(ctx).Attempt
 }
 
 // conversionActivityOptions are for a conversion a caller is waiting on: retried briefly, then reported as
@@ -168,7 +189,8 @@ func conversionActivityOptions() workflow.ActivityOptions {
 	}
 }
 
-// durableActivityOptions are for the write no caller is waiting on: retried until it succeeds.
+// durableActivityOptions are for the charge and the write no caller is waiting on: retried until they succeed, or
+// fail with a non-retryable error.
 func durableActivityOptions() workflow.ActivityOptions {
 	return workflow.ActivityOptions{
 		StartToCloseTimeout: durableAttemptTimeout,
@@ -176,19 +198,6 @@ func durableActivityOptions() workflow.ActivityOptions {
 			InitialInterval:    durableFirstRetry,
 			BackoffCoefficient: retryBackoffCoefficient,
 			MaximumInterval:    durableMaxRetryInterval,
-		},
-	}
-}
-
-// chargeActivityOptions retry the charge with backoff until window has passed.
-func chargeActivityOptions(window time.Duration) workflow.ActivityOptions {
-	return workflow.ActivityOptions{
-		StartToCloseTimeout:    chargeAttemptTimeout,
-		ScheduleToCloseTimeout: window,
-		RetryPolicy: &temporal.RetryPolicy{
-			InitialInterval:    chargeFirstRetry,
-			BackoffCoefficient: retryBackoffCoefficient,
-			MaximumInterval:    chargeMaxRetryInterval,
 		},
 	}
 }

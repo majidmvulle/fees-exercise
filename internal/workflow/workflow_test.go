@@ -472,21 +472,29 @@ func TestBillWorkflow_MarksADeclinedChargeFailed(t *testing.T) {
 	bt.env.AssertNumberOfCalls(t, "ChargeBill", 1)
 }
 
-func TestBillWorkflow_GivesUpOnTheChargeAfterTheRetryWindow(t *testing.T) {
+func TestBillWorkflow_RetriesTheChargeUntilTheProviderAnswers(t *testing.T) {
 	t.Parallel()
+
+	// Failures that leave the outcome unknown, such as a provider that times out, are retried for as long as they
+	// last: marking the bill FAILED could record a charge that went through. Eight slow failures take several
+	// minutes, past the two-minute window the charge used to give up after; the test environment stops any retry at
+	// ten attempts.
+	const failures = 8
 
 	bt := newBillTest(t)
 	bt.allowStorage()
-	bt.input.Limits = &workflowv1.Limits{ChargeRetryWindow: durationpb.New(30 * time.Second)}
-	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).Return(errors.New("provider down"))
+	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).
+		After(9 * time.Second).Return(errors.New("provider timed out")).Times(failures)
+	bt.env.OnActivity(bt.activities.ChargeBill, mock.Anything, mock.Anything).Return(nil).Once()
 	bt.signalCloseAt(time.Minute)
 
 	bill := bt.run()
 
-	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_FAILED)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
+	bt.env.AssertNumberOfCalls(t, "ChargeBill", failures+1)
 
-	if elapsed := bill.GetChargeCompletedAt().AsTime().Sub(bill.GetClosedAt().AsTime()); elapsed > time.Minute {
-		t.Errorf("charge gave up %s after closing, want within the 30s window", elapsed)
+	if elapsed := bill.GetChargeCompletedAt().AsTime().Sub(bill.GetClosedAt().AsTime()); elapsed < 2*time.Minute {
+		t.Errorf("charge succeeded %s after closing, want it retried past 2 minutes", elapsed)
 	}
 }
 

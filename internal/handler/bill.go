@@ -38,7 +38,6 @@ const (
 type Settings struct {
 	DefaultCloseGracePeriod time.Duration
 	MaxLineItems            int32
-	ChargeRetryWindow       time.Duration
 	WorkflowTimeout         time.Duration
 }
 
@@ -120,8 +119,7 @@ func (h *BillHandler) CreateBill(
 	result, err := h.workflows.Initialise(ctx, &workflowv1.BillWorkflowInput{
 		Bill: wanted,
 		Limits: &workflowv1.Limits{
-			MaxLineItems:      settings.MaxLineItems,
-			ChargeRetryWindow: durationpb.New(settings.ChargeRetryWindow),
+			MaxLineItems: settings.MaxLineItems,
 		},
 	})
 
