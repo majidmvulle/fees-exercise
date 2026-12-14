@@ -304,8 +304,8 @@ func (r *billRun) checkNewLineItem(request *feesv1.AddLineItemRequest) error {
 	return nil
 }
 
-// close freezes the bill, charges the total and stores the finished bill. Storing is retried until it succeeds; the
-// charge gives up after the charge retry window.
+// close freezes the bill, charges the total and stores the finished bill. Both are retried until they succeed; only
+// a declined charge ends early.
 func (r *billRun) close(ctx workflow.Context) (*feesv1.Bill, error) {
 	r.bill.Status = feesv1.BillStatus_BILL_STATUS_CLOSED
 	r.bill.CloseReason = r.closeReason
@@ -338,11 +338,10 @@ func (r *billRun) close(ctx workflow.Context) (*feesv1.Bill, error) {
 	return proto.CloneOf(r.bill), nil
 }
 
-// charge charges the bill's total and reports the outcome. A declined payment, or one still failing when the retry
-// window ends, is FAILED.
+// charge charges the bill's total and reports the outcome. Only a declined payment is FAILED: any other failure is
+// retried until the provider answers, and until then the bill shows the charge as PENDING.
 func (r *billRun) charge(ctx workflow.Context) feesv1.ChargeStatus {
-	window := r.limits.GetChargeRetryWindow().AsDuration()
-	chargeCtx := workflow.WithActivityOptions(ctx, chargeActivityOptions(window))
+	chargeCtx := workflow.WithActivityOptions(ctx, durableActivityOptions())
 
 	err := workflow.ExecuteActivity(chargeCtx, activities.ChargeBill, r.bill).Get(ctx, nil)
 	if err == nil {

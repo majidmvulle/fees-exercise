@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	workflowv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/workflow/v1"
@@ -51,8 +50,7 @@ const (
 const (
 	// DefaultMaxLineItems keeps a full bill's history well inside Temporal's limit of 51,200 events without
 	// continue-as-new: an add takes about 7 events, or 13 when its fee is converted.
-	DefaultMaxLineItems      = 2500
-	DefaultChargeRetryWindow = 2 * time.Minute
+	DefaultMaxLineItems = 2500
 	// DefaultMaxLineItemsBytes leaves room under Temporal's 2 MB payload limit for the bill in the StoreBill input.
 	DefaultMaxLineItemsBytes = 1_500_000
 )
@@ -89,7 +87,6 @@ func WorkflowID(billID string) string {
 func limitsWithDefaults(limits *workflowv1.Limits) *workflowv1.Limits {
 	withDefaults := &workflowv1.Limits{
 		MaxLineItems:      limits.GetMaxLineItems(),
-		ChargeRetryWindow: limits.GetChargeRetryWindow(),
 		MaxLineItemsBytes: limits.GetMaxLineItemsBytes(),
 	}
 
@@ -99,10 +96,6 @@ func limitsWithDefaults(limits *workflowv1.Limits) *workflowv1.Limits {
 
 	if withDefaults.GetMaxLineItemsBytes() <= 0 {
 		withDefaults.MaxLineItemsBytes = DefaultMaxLineItemsBytes
-	}
-
-	if withDefaults.GetChargeRetryWindow().AsDuration() <= 0 {
-		withDefaults.ChargeRetryWindow = durationpb.New(DefaultChargeRetryWindow)
 	}
 
 	return withDefaults

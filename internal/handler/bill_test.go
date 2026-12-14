@@ -44,7 +44,6 @@ var (
 	settings    = handler.Settings{
 		DefaultCloseGracePeriod: 24 * time.Hour,
 		MaxLineItems:            100,
-		ChargeRetryWindow:       time.Minute,
 		WorkflowTimeout:         5 * time.Second,
 	}
 )
@@ -74,7 +73,7 @@ func TestCreateBill_StartsTheWorkflowWithTheDefaultsApplied(t *testing.T) {
 	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
 	ht.workflows.EXPECT().Initialise(gomock.Any(), protoEq(&workflowv1.BillWorkflowInput{
 		Bill:   created,
-		Limits: &workflowv1.Limits{MaxLineItems: 100, ChargeRetryWindow: durationpb.New(time.Minute)},
+		Limits: &workflowv1.Limits{MaxLineItems: 100},
 	})).Return(&workflowv1.InitialiseResult{Bill: created, Created: true}, nil)
 
 	response, err := ht.handler.CreateBill(t.Context(), createRequest(nil))

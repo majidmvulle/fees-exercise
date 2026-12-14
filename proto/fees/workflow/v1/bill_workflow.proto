@@ -5,7 +5,6 @@ syntax = "proto3";
 package fees.workflow.v1;
 
 import "fees/v1/bill.proto";
-import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "google/type/money.proto";
 
@@ -14,8 +13,6 @@ import "google/type/money.proto";
 message Limits {
   // max_line_items caps the number of line items on the bill.
   int32 max_line_items = 1;
-  // charge_retry_window is how long a failing charge is retried before the bill's charge is marked failed.
-  google.protobuf.Duration charge_retry_window = 2;
   // max_line_items_bytes caps an upper bound of the line items' encoded size, so the closed bill and all its line
   // items fit in the one activity input that stores them, within Temporal's payload limit, whatever text they hold.
   int64 max_line_items_bytes = 3;

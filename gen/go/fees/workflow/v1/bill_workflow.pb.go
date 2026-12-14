@@ -14,7 +14,6 @@ import (
 	money "google.golang.org/genproto/googleapis/type/money"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
-	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
@@ -34,8 +33,6 @@ type Limits struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// max_line_items caps the number of line items on the bill.
 	MaxLineItems int32 `protobuf:"varint,1,opt,name=max_line_items,json=maxLineItems,proto3" json:"max_line_items,omitempty"`
-	// charge_retry_window is how long a failing charge is retried before the bill's charge is marked failed.
-	ChargeRetryWindow *durationpb.Duration `protobuf:"bytes,2,opt,name=charge_retry_window,json=chargeRetryWindow,proto3" json:"charge_retry_window,omitempty"`
 	// max_line_items_bytes caps an upper bound of the line items' encoded size, so the closed bill and all its line
 	// items fit in the one activity input that stores them, within Temporal's payload limit, whatever text they hold.
 	MaxLineItemsBytes int64 `protobuf:"varint,3,opt,name=max_line_items_bytes,json=maxLineItemsBytes,proto3" json:"max_line_items_bytes,omitempty"`
@@ -78,13 +75,6 @@ func (x *Limits) GetMaxLineItems() int32 {
 		return x.MaxLineItems
 	}
 	return 0
-}
-
-func (x *Limits) GetChargeRetryWindow() *durationpb.Duration {
-	if x != nil {
-		return x.ChargeRetryWindow
-	}
-	return nil
 }
 
 func (x *Limits) GetMaxLineItemsBytes() int64 {
@@ -505,10 +495,9 @@ var File_fees_workflow_v1_bill_workflow_proto protoreflect.FileDescriptor
 
 const file_fees_workflow_v1_bill_workflow_proto_rawDesc = "" +
 	"\n" +
-	"$fees/workflow/v1/bill_workflow.proto\x12\x10fees.workflow.v1\x1a\x12fees/v1/bill.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"\xaa\x01\n" +
+	"$fees/workflow/v1/bill_workflow.proto\x12\x10fees.workflow.v1\x1a\x12fees/v1/bill.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17google/type/money.proto\"_\n" +
 	"\x06Limits\x12$\n" +
-	"\x0emax_line_items\x18\x01 \x01(\x05R\fmaxLineItems\x12I\n" +
-	"\x13charge_retry_window\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x11chargeRetryWindow\x12/\n" +
+	"\x0emax_line_items\x18\x01 \x01(\x05R\fmaxLineItems\x12/\n" +
 	"\x14max_line_items_bytes\x18\x03 \x01(\x03R\x11maxLineItemsBytes\"h\n" +
 	"\x11BillWorkflowInput\x12!\n" +
 	"\x04bill\x18\x01 \x01(\v2\r.fees.v1.BillR\x04bill\x120\n" +
@@ -560,29 +549,27 @@ var file_fees_workflow_v1_bill_workflow_proto_goTypes = []any{
 	(*LineItemsPage)(nil),         // 5: fees.workflow.v1.LineItemsPage
 	(*ConvertAmountInput)(nil),    // 6: fees.workflow.v1.ConvertAmountInput
 	(*ConvertAmountResult)(nil),   // 7: fees.workflow.v1.ConvertAmountResult
-	(*durationpb.Duration)(nil),   // 8: google.protobuf.Duration
-	(*v1.Bill)(nil),               // 9: fees.v1.Bill
-	(*v1.LineItem)(nil),           // 10: fees.v1.LineItem
-	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
-	(*money.Money)(nil),           // 12: google.type.Money
+	(*v1.Bill)(nil),               // 8: fees.v1.Bill
+	(*v1.LineItem)(nil),           // 9: fees.v1.LineItem
+	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
+	(*money.Money)(nil),           // 11: google.type.Money
 }
 var file_fees_workflow_v1_bill_workflow_proto_depIdxs = []int32{
-	8,  // 0: fees.workflow.v1.Limits.charge_retry_window:type_name -> google.protobuf.Duration
-	9,  // 1: fees.workflow.v1.BillWorkflowInput.bill:type_name -> fees.v1.Bill
-	0,  // 2: fees.workflow.v1.BillWorkflowInput.limits:type_name -> fees.workflow.v1.Limits
-	9,  // 3: fees.workflow.v1.InitialiseResult.bill:type_name -> fees.v1.Bill
-	9,  // 4: fees.workflow.v1.StoreBillInput.bill:type_name -> fees.v1.Bill
-	10, // 5: fees.workflow.v1.StoreBillInput.line_items:type_name -> fees.v1.LineItem
-	11, // 6: fees.workflow.v1.LineItemsQuery.after_time:type_name -> google.protobuf.Timestamp
-	10, // 7: fees.workflow.v1.LineItemsPage.line_items:type_name -> fees.v1.LineItem
-	12, // 8: fees.workflow.v1.ConvertAmountInput.amount:type_name -> google.type.Money
-	12, // 9: fees.workflow.v1.ConvertAmountResult.amount:type_name -> google.type.Money
-	11, // 10: fees.workflow.v1.ConvertAmountResult.exchange_rate_at:type_name -> google.protobuf.Timestamp
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	8,  // 0: fees.workflow.v1.BillWorkflowInput.bill:type_name -> fees.v1.Bill
+	0,  // 1: fees.workflow.v1.BillWorkflowInput.limits:type_name -> fees.workflow.v1.Limits
+	8,  // 2: fees.workflow.v1.InitialiseResult.bill:type_name -> fees.v1.Bill
+	8,  // 3: fees.workflow.v1.StoreBillInput.bill:type_name -> fees.v1.Bill
+	9,  // 4: fees.workflow.v1.StoreBillInput.line_items:type_name -> fees.v1.LineItem
+	10, // 5: fees.workflow.v1.LineItemsQuery.after_time:type_name -> google.protobuf.Timestamp
+	9,  // 6: fees.workflow.v1.LineItemsPage.line_items:type_name -> fees.v1.LineItem
+	11, // 7: fees.workflow.v1.ConvertAmountInput.amount:type_name -> google.type.Money
+	11, // 8: fees.workflow.v1.ConvertAmountResult.amount:type_name -> google.type.Money
+	10, // 9: fees.workflow.v1.ConvertAmountResult.exchange_rate_at:type_name -> google.protobuf.Timestamp
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_fees_workflow_v1_bill_workflow_proto_init() }
