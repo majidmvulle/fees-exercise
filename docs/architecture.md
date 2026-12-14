@@ -585,11 +585,15 @@ Code conventions:
 - **Generated code check**: `buf generate` and `go generate` (mocks) leave no diff.
 - **Tests:**
   - Workflow tests with Temporal's `testsuite` and time skipping: timer backstop, late Update rejection, a Close
-    signal never lost, no state change when a conversion fails, the paged `LineItems` Query, storing the finished
-    bill until it succeeds, charge declines and charges retried until the provider answers.
-  - A replay test that runs recorded histories through the current workflow code (section 6, versioning).
+    signal never lost, a close during an in-flight add, overlapping adds with the same key or at the line item
+    limit, no state change when a conversion fails, the paged `LineItems` Query, storing the finished bill until it
+    succeeds, charge declines and charges retried until the provider answers.
+  - A replay test that runs recorded histories through the current workflow code (section 6, versioning). They
+    cover closes by signal and by timer, a declined charge, converted fees and failed conversions, a close during an
+    in-flight conversion, and a store that fails before it succeeds.
   - Handler and workflow client tests with GoMock.
-  - Repository tests with `encoretest`, run through `encore test`.
+  - Repository tests with `encoretest`, run through `encore test`, including paging through bills that share a
+    period start.
   - Server tests over REST and the Connect protocol.
   - End to end: run by hand against the dev server, following the README's walkthrough. Not automated: it needs a
     running Temporal server and worker, which `encore test` doesn't start.
