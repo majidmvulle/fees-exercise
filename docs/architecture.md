@@ -27,7 +27,7 @@ Requirements from the exercise brief:
 | Platform | Encore **v2** (`sdk.encore.dev/v2`) | Current Encore release. Native gRPC spec and declared `workers` for the Temporal worker. The brief links v1 docs; the README explains the choice. |
 | Contract | Protobuf + buf + protovalidate | One contract for every transport; requests are validated at the edge. |
 | Transport | connect-go **v2** | One server answers gRPC, gRPC-Web and Connect. v2 because Vanguard, health, reflection and validation all moved to it. |
-| REST | Vanguard v0.6, driven by `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. Vanguard answers every success with 200; a small middleware gives a create that created something 201 with `Location`, and a close 202 (section 8). |
+| REST | Vanguard v0.6, driven by `google.api.http` annotations | Answers the brief's "RESTful" ask without a second contract. Vanguard answers every success with 200; a small middleware gives a create that created something 201 with `Location`, and a close 202 with `Location` (section 8). |
 | Exchange rates | ExchangeRate-API's free open endpoint, behind a config-selected provider | No key, daily rates, attribution required. Fetched in an activity, so each rate is recorded in workflow history (section 4). |
 | Workflows | Temporal Go SDK, `temporal server start-dev` | Temporalite is archived; the CLI dev server replaces it. |
 | Database | Encore-managed Postgres | Mirror of bill state, written before each acknowledgement. See section 7. |
@@ -74,7 +74,7 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - no worker available before the deadline: `UNAVAILABLE` (HTTP 503), never a false success. The client retries with
     the same idempotency key.
 - **Closing is a Temporal Signal: asynchronous.** The brief asks for signals ("signalling that the end of the month has
-  been reached"). The API returns as soon as the signal is delivered (HTTP 202 over REST) and the invoice is read with GetBill. Charging is asynchronous anyway, so
+  been reached"). The API returns as soon as the signal is delivered (HTTP 202 over REST, with `Location` pointing at the bill) and the invoice is read there with GetBill and ListBillLineItems. Charging is asynchronous anyway, so
   clients already read the bill to see `charge_status`.
 - **Who closes, and when.** The billing scheduler sends CloseBill once the month has ended and it has sent that
   month's fees. Before the month ends CloseBill is `PERIOD_NOT_ENDED`, so a scheduler bug can't end a month's billing
@@ -422,11 +422,11 @@ bill, not who caused it (section 9).
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency. Running bills first, then finished ones newest period first (section 7). |
 | `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; converts a fee in another currency. The key may come in an `Idempotency-Key` header. 400 if closed, not started or full (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`); 503 if no rate can be had. |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
-| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 once delivered, since closing and charging finish asynchronously. Closing a closed bill succeeds. 400 before the month ends (`FAILED_PRECONDITION`). |
+| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 once delivered, with `Location` pointing at the bill, since closing and charging finish asynchronously. Closing a closed bill succeeds. 400 before the month ends (`FAILED_PRECONDITION`). |
 
 **REST status codes.** Vanguard transcodes the gRPC contract and answers every success with 200. A middleware on the
 REST routes only rewrites a successful POST: to 201 when the handler set `Location` (CreateBill sets it only when it
-created the bill), and to 202 for `:close`. Errors and the other protocols are untouched.
+created the bill), and to 202 for `:close`, setting `Location` to the bill. Errors and the other protocols are untouched.
 
 Response messages carry no `bool success` fields: a Connect error code reports failure, and a successful call is the
 success.
