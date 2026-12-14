@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,12 +11,15 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 	"go.uber.org/mock/gomock"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/genproto/googleapis/type/money"
 	"google.golang.org/protobuf/proto"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
 	"github.com/majidmvulle/fees-exercise/gen/go/fees/v1/feesv1connect"
+	"github.com/majidmvulle/fees-exercise/internal/handler"
 	"github.com/majidmvulle/fees-exercise/internal/server"
 )
 
@@ -32,6 +36,14 @@ const (
 type restResponse struct {
 	status int
 	header http.Header
+	body   string
+}
+
+// invalidRequest is a request validation must reject before it reaches the handler.
+type invalidRequest struct {
+	name   string
+	method string
+	path   string
 	body   string
 }
 
@@ -230,6 +242,29 @@ func TestNewMux_AddLineItemTakesTheIdempotencyKeyHeader(t *testing.T) {
 	}
 }
 
+func TestNewMux_IdempotencyKeyMismatchCarriesAReason(t *testing.T) {
+	t.Parallel()
+
+	// The mock has no expectations, so the request must not reach the handler.
+	_, srv := newTestServer(t)
+
+	client := feesv1connect.NewBillServiceClient(connect.NewClient(connecthttp.NewTransport(srv.Client(), srv.URL)))
+	ctx, info := connect.NewClientContext(t.Context())
+	info.RequestHeader().Set(idempotentKV, feeKey)
+
+	_, err := client.AddLineItem(ctx, &feesv1.AddLineItemRequest{
+		BillId: billID, IdempotencyKey: "fee-2", Description: feeText, Amount: &money.Money{CurrencyCode: usd, Units: 1},
+	})
+
+	if code := connect.CodeOf(err); code != connect.CodeInvalidArgument {
+		t.Fatalf("AddLineItem code = %v, want %v", code, connect.CodeInvalidArgument)
+	}
+
+	if reason := errorReason(err); reason != handler.ReasonIdempotencyKeyMismatch {
+		t.Errorf("reason = %q, want %q", reason, handler.ReasonIdempotencyKeyMismatch)
+	}
+}
+
 func TestNewMux_IdempotencyKeyHeaderWorksOverConnect(t *testing.T) {
 	t.Parallel()
 
@@ -253,12 +288,25 @@ func TestNewMux_IdempotencyKeyHeaderWorksOverConnect(t *testing.T) {
 func TestNewMux_RejectsInvalidRequestsBeforeTheHandler(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name   string
-		method string
-		path   string
-		body   string
-	}{
+	tests := invalidRequests()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The mock has no expectations, so any call reaching the handler fails the test.
+			_, srv := newTestServer(t)
+
+			status, _ := doREST(t, srv, tt.method, tt.path, tt.body)
+
+			assertStatus(t, http.StatusBadRequest, status)
+		})
+	}
+}
+
+// invalidRequests returns one request for each kind of invalid input.
+func invalidRequests() []invalidRequest {
+	return []invalidRequest{
 		{name: "bill ID not a UUID", method: http.MethodGet, path: "/v1/bills/not-a-uuid"},
 		{
 			name: "unsupported currency", method: http.MethodPost, path: "/v1/customers/" + customerID + "/bills",
@@ -285,6 +333,10 @@ func TestNewMux_RejectsInvalidRequestsBeforeTheHandler(t *testing.T) {
 			body: `{"idempotencyKey":"k","description":"d","amount":{"currencyCode":"USD","units":"0"}}`,
 		},
 		{
+			name: "unsupported fee currency", method: http.MethodPost, path: "/v1/bills/" + billID + "/line-items",
+			body: `{"idempotencyKey":"k","description":"d","amount":{"currencyCode":"EUR","units":"1"}}`,
+		},
+		{
 			name: "missing idempotency key", method: http.MethodPost, path: "/v1/bills/" + billID + "/line-items",
 			body: `{"description":"d","amount":{"currencyCode":"USD","units":"1"}}`,
 		},
@@ -298,19 +350,6 @@ func TestNewMux_RejectsInvalidRequestsBeforeTheHandler(t *testing.T) {
 			body: `{"idempotencyKey":"k\n","description":"d","amount":{"currencyCode":"USD","units":"1"}}`,
 		},
 		{name: "page size over 200", method: http.MethodGet, path: "/v1/bills?pageSize=201"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			// The mock has no expectations, so any call reaching the handler fails the test.
-			_, srv := newTestServer(t)
-
-			status, _ := doREST(t, srv, tt.method, tt.path, tt.body)
-
-			assertStatus(t, http.StatusBadRequest, status)
-		})
 	}
 }
 
@@ -458,6 +497,24 @@ func sendREST(t *testing.T, srv *httptest.Server, method, path, body string, hea
 	}
 
 	return restResponse{status: res.StatusCode, header: res.Header, body: string(resBody)}
+}
+
+// errorReason returns the reason of the ErrorInfo in err, or "" when it has none.
+func errorReason(err error) string {
+	var connectErr *connect.Error
+	if !errors.As(err, &connectErr) {
+		return ""
+	}
+
+	for _, detail := range connectErr.Details() {
+		if message, err := connectproto.UnmarshalErrorDetail(detail); err == nil {
+			if info, ok := message.(*errdetails.ErrorInfo); ok {
+				return info.GetReason()
+			}
+		}
+	}
+
+	return ""
 }
 
 func assertStatus(t *testing.T, want, got int) {

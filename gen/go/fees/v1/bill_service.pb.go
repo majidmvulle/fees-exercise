@@ -831,15 +831,16 @@ const file_fees_v1_bill_service_proto_rawDesc = "" +
 	"page_token\x18\x05 \x01(\tR\tpageToken\"`\n" +
 	"\x11ListBillsResponse\x12#\n" +
 	"\x05bills\x18\x01 \x03(\v2\r.fees.v1.BillR\x05bills\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xe7\x03\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xd9\x04\n" +
 	"\x12AddLineItemRequest\x12!\n" +
 	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\x12\x8c\x01\n" +
 	"\x0fidempotency_key\x18\x02 \x01(\tBc\xbaH`\xba\x01V\n" +
 	"\x15no_control_characters\x12#must not contain control characters\x1a\x18!this.matches(r'\\p{Cc}')r\x05\x10\x01\x18\x80\x01R\x0eidempotencyKey\x12\x85\x01\n" +
 	"\vdescription\x18\x03 \x01(\tBc\xbaH`\xba\x01V\n" +
-	"\x15no_control_characters\x12#must not contain control characters\x1a\x18!this.matches(r'\\p{Cc}')r\x05\x10\x01\x18\x80\x02R\vdescription\x12\x96\x01\n" +
-	"\x06amount\x18\x04 \x01(\v2\x12.google.type.MoneyBj\xbaHg\xba\x01a\n" +
-	"\x0famount_positive\x12\x17amount must be positive\x1a5this.units > 0 || (this.units == 0 && this.nanos > 0)\xc8\x01\x01R\x06amount\"h\n" +
+	"\x15no_control_characters\x12#must not contain control characters\x1a\x18!this.matches(r'\\p{Cc}')r\x05\x10\x01\x18\x80\x02R\vdescription\x12\x88\x02\n" +
+	"\x06amount\x18\x04 \x01(\v2\x12.google.type.MoneyB\xdb\x01\xbaH\xd7\x01\xba\x01a\n" +
+	"\x0famount_positive\x12\x17amount must be positive\x1a5this.units > 0 || (this.units == 0 && this.nanos > 0)\xba\x01m\n" +
+	"\x12currency_supported\x12*currency_code must be one of GEL, USD, OMR\x1a+this.currency_code in ['GEL', 'USD', 'OMR']\xc8\x01\x01R\x06amount\"h\n" +
 	"\x13AddLineItemResponse\x12.\n" +
 	"\tline_item\x18\x01 \x01(\v2\x11.fees.v1.LineItemR\blineItem\x12!\n" +
 	"\x04bill\x18\x02 \x01(\v2\r.fees.v1.BillR\x04bill\"\x85\x01\n" +

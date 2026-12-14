@@ -6,14 +6,12 @@ import (
 	"connectrpc.com/connect/v2"
 
 	feesv1 "github.com/majidmvulle/fees-exercise/gen/go/fees/v1"
+	"github.com/majidmvulle/fees-exercise/internal/handler"
 )
 
 // idempotencyKeyHeader is the conventional HTTP header for an idempotency key. AddLineItem accepts the key there as
 // well as in the request body.
 const idempotencyKeyHeader = "Idempotency-Key"
-
-// idempotencyKeyConflict is the error message when the header and the body carry different idempotency keys.
-const idempotencyKeyConflict = "the Idempotency-Key header and the request's idempotency_key differ"
 
 // idempotencyKeyStream fills in the idempotency key of the AddLineItemRequests it receives.
 type idempotencyKeyStream struct {
@@ -59,7 +57,7 @@ func (s *idempotencyKeyStream) Receive(msg any) error {
 		request.IdempotencyKey = s.key
 	case s.key:
 	default:
-		return connect.NewError(connect.CodeInvalidArgument, idempotencyKeyConflict)
+		return handler.IdempotencyKeyMismatch()
 	}
 
 	return nil

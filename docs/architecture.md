@@ -128,8 +128,9 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   - Arbitrary precision is unnecessary: `int64` minor units hold about 92 quadrillion.
 - Summation uses an overflow-checked add; overflow fails the Update instead of wrapping.
 - Line item amounts must be positive. Credits and adjustments are a later extension.
-- Each currency's minor-unit exponent lives in one table. Adding a currency is one entry there plus the two
-  protovalidate `in` lists in `bill_service.proto`; a test fails if they disagree.
+- Each currency's minor-unit exponent lives in one table. Adding a currency is one entry there plus the three
+  lists in `bill_service.proto`: the two `in` rules on `currency_code` and the `currency_supported` rule on a fee's
+  amount. A test fails if they disagree.
 - The conversion between `google.type.Money` and minor units also rejects mixed signs between `units` and `nanos`, as
   the type's contract requires.
 
@@ -161,7 +162,7 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
 - **The `Initialise` Update is idempotent.** It stores the bill only the first time and reports `Created`, and it
   returns the stored bill either way, so the API compares the parameters without another read.
 - **Line items carry a client-supplied `idempotency_key`**, in the body or the `Idempotency-Key` header; a request
-  whose header and body keys differ is rejected. The workflow keeps a set of seen keys, so a retried Update
+  whose header and body keys differ is rejected (`IDEMPOTENCY_KEY_MISMATCH`, 400). The workflow keeps a set of seen keys, so a retried Update
   returns the original line item instead of adding a duplicate.
   - The same key with a different description or amount is rejected (`IdempotencyKeyReused`, `ALREADY_EXISTS`, 409),
     so a client that reuses a key by mistake learns of it instead of silently losing a fee.
@@ -196,7 +197,8 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
     items' encoded size, counting each character of text at the size ProtoJSON may write it (a control character as a
     six-byte escape). The bound is computed, not measured, because ProtoJSON varies its whitespace from run to run and
     a measured size could decide differently on replay.
-  - Past either, AddLineItem fails with `TooManyLineItems` (`RESOURCE_EXHAUSTED`, HTTP 429).
+  - Past either, AddLineItem fails with `TOO_MANY_LINE_ITEMS` (`FAILED_PRECONDITION`, 400). Not 429: the limit
+    lasts the rest of the month, and clients read 429 as "retry later"
 - Workflow code is deterministic: no `time.Now`, no map iteration order in output, and line items kept in a slice.
 - Activities:
   - `ConvertAmount`: the exchange rate and converted amount for a fee in another currency (section 4). A caller is
@@ -396,7 +398,7 @@ bill, not who caused it (section 9).
 | `GetBill` | `GET /v1/bills/{bill_id}` | Status, charge status, total, line item count, timestamps. |
 | `GetCurrentBill` | `GET /v1/customers/{customer_id}/bills:current` | The customer's open bill accepting fees now, so fee producers needn't track bill IDs. The newer month wins during a grace period. 404 if none. |
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency. Running bills first, then finished ones newest period first (section 7). |
-| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; converts a fee in another currency. The key may come in an `Idempotency-Key` header. 400 if closed or not started (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`); 503 if no rate can be had. |
+| `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; converts a fee in another currency. The key may come in an `Idempotency-Key` header. 400 if closed, not started or full (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`); 503 if no rate can be had. |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
 | `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 once delivered, since closing and charging finish asynchronously. Closing a closed bill succeeds. |
 
@@ -426,11 +428,12 @@ would lose zero totals, zero counts and `UNSPECIFIED` enums, and their shape wou
 | `PERIOD_NOT_STARTED` | `FAILED_PRECONDITION` (400) | a line item for a bill whose month has not started |
 | `INVALID_LINE_ITEM` | `INVALID_ARGUMENT` (400) | a currency the rate provider doesn't quote, sub-minor precision, total overflow |
 | `IDEMPOTENCY_KEY_REUSED` | `ALREADY_EXISTS` (409) | the key was used for a different line item |
-| `TOO_MANY_LINE_ITEMS` | `RESOURCE_EXHAUSTED` (429) | the bill reached its line item limit |
+| `IDEMPOTENCY_KEY_MISMATCH` | `INVALID_ARGUMENT` (400) | the `Idempotency-Key` header and the body's `idempotency_key` differ |
+| `TOO_MANY_LINE_ITEMS` | `FAILED_PRECONDITION` (400) | the bill reached its line item limit, for the rest of its month |
 | `INVALID_PERIOD` | `INVALID_ARGUMENT` (400) | a `billing_month` that isn't `YYYY-MM`, or whose end plus grace period has passed |
 | `INVALID_PAGE_TOKEN` | `INVALID_ARGUMENT` (400) | a token from another query, or tampered with |
 | `EXCHANGE_RATE_UNAVAILABLE` | `UNAVAILABLE` (503) | no exchange rate could be fetched for a fee in another currency; retry |
-| `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | Temporal unreachable, or the workflow did not answer an Update or Query within `workflow_timeout` (typically no worker); retry |
+| `WORKFLOW_UNAVAILABLE` | `UNAVAILABLE` (503) | Temporal unreachable or throttling (`RESOURCE_EXHAUSTED`, such as too many Updates in flight on one bill), the call cancelled, or the workflow did not answer an Update or Query within `workflow_timeout` (typically no worker); retry |
 
 Anything else is `INTERNAL` with a generic message; the cause is logged, never returned. That includes Postgres
 failing on a read, or on CreateBill's first lookup: the handler can't tell an outage from a bug there, so it doesn't

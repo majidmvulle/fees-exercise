@@ -254,6 +254,11 @@ func TestClient_ClassifiesTemporalErrors(t *testing.T) {
 		{"deadline", context.DeadlineExceeded, workflow.ErrUnavailable},
 		{"Temporal unreachable", serviceerror.NewUnavailable("connection refused"), workflow.ErrUnavailable},
 		{"Temporal deadline", serviceerror.NewDeadlineExceeded("deadline exceeded"), workflow.ErrUnavailable},
+		{
+			"Temporal throttling", serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_CONCURRENT_LIMIT,
+				"limit on number of concurrent in-flight updates has been reached"), workflow.ErrUnavailable,
+		},
+		{"cancelled", context.Canceled, workflow.ErrUnavailable},
 		{"rejected by the workflow", rejected, rejected},
 	}
 

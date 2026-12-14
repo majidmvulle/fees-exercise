@@ -2,6 +2,7 @@ package money_test
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -13,9 +14,11 @@ import (
 	"github.com/majidmvulle/fees-exercise/internal/money"
 )
 
+// quotedCurrency matches a currency code quoted in a CEL expression.
+var quotedCurrency = regexp.MustCompile(`'([A-Z]{3})'`)
+
 // TestSupportedCurrencies_MatchTheContract fails when a currency is added to or removed from the protos' validation
-// rules or the minor-unit table without the other, since the API would then accept a currency the domain can't
-// handle, or the reverse.
+// rules or the minor-unit table without the other.
 func TestSupportedCurrencies_MatchTheContract(t *testing.T) {
 	t.Parallel()
 
@@ -26,7 +29,7 @@ func TestSupportedCurrencies_MatchTheContract(t *testing.T) {
 
 	rules := currencyCodeRules(feesv1.File_fees_v1_bill_service_proto.Messages())
 	if len(rules) == 0 {
-		t.Fatal("found no currency_code field with an `in` rule; the test would check nothing")
+		t.Fatal("found no currency rule; the test would check nothing")
 	}
 
 	for field, allowed := range rules {
@@ -36,17 +39,17 @@ func TestSupportedCurrencies_MatchTheContract(t *testing.T) {
 	}
 }
 
-// currencyCodeRules returns the protovalidate `in` list of every currency_code field in messages and the messages
-// nested in them, keyed by the field's full name.
+// currencyCodeRules returns the currencies each currency rule in messages, and the messages nested in them, allows,
+// keyed by the field's full name: a currency_code field's `in` list, or a Money field's currency_supported rule.
 func currencyCodeRules(messages protoreflect.MessageDescriptors) map[protoreflect.FullName][]string {
 	rules := map[protoreflect.FullName][]string{}
 
 	for i := range messages.Len() {
 		message := messages.Get(i)
 
-		if field := message.Fields().ByName("currency_code"); field != nil {
-			if allowed := stringInRule(field); len(allowed) > 0 {
-				rules[field.FullName()] = allowed
+		for j := range message.Fields().Len() {
+			if field := message.Fields().Get(j); len(allowedCurrencies(field)) > 0 {
+				rules[field.FullName()] = allowedCurrencies(field)
 			}
 		}
 
@@ -54,6 +57,38 @@ func currencyCodeRules(messages protoreflect.MessageDescriptors) map[protoreflec
 	}
 
 	return rules
+}
+
+// allowedCurrencies returns the currencies the field's currency rule allows, or nil when it has none.
+func allowedCurrencies(field protoreflect.FieldDescriptor) []string {
+	if field.Name() == "currency_code" {
+		return stringInRule(field)
+	}
+
+	return currencySupportedRule(field)
+}
+
+// currencySupportedRule returns the currencies quoted in the field's currency_supported CEL rule, or nil.
+func currencySupportedRule(field protoreflect.FieldDescriptor) []string {
+	fieldRules, ok := proto.GetExtension(field.Options(), validate.E_Field).(*validate.FieldRules)
+	if !ok {
+		return nil
+	}
+
+	for _, rule := range fieldRules.GetCel() {
+		if rule.GetId() != "currency_supported" {
+			continue
+		}
+
+		var allowed []string
+		for _, match := range quotedCurrency.FindAllStringSubmatch(rule.GetExpression(), -1) {
+			allowed = append(allowed, match[1])
+		}
+
+		return allowed
+	}
+
+	return nil
 }
 
 // stringInRule returns the field's protovalidate string `in` list, or nil when it has none.
