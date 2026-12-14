@@ -17,6 +17,10 @@ import (
 )
 
 func main() {
+	if err := config.Get().Validate(); err != nil {
+		exit("the fees settings are invalid", err)
+	}
+
 	temporalSettings := config.Get().Temporal
 
 	options, err := workflow.Instrument(client.Options{
