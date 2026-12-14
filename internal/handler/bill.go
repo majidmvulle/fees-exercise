@@ -118,10 +118,8 @@ func (h *BillHandler) CreateBill(
 	}
 
 	result, err := h.workflows.Initialise(ctx, &workflowv1.BillWorkflowInput{
-		Bill: wanted,
-		Limits: &workflowv1.Limits{
-			MaxLineItems: settings.MaxLineItems,
-		},
+		Bill:   wanted,
+		Limits: workflow.LimitsWithDefaults(&workflowv1.Limits{MaxLineItems: settings.MaxLineItems}),
 	})
 
 	switch {

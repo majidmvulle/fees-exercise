@@ -30,7 +30,13 @@ func TestBillWorkflow_ReplaysRecordedHistories(t *testing.T) {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			t.Parallel()
 
-			replayer := worker.NewWorkflowReplayer()
+			replayer, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{
+				DataConverter: workflow.DataConverter(),
+			})
+			if err != nil {
+				t.Fatalf("creating the replayer: %v", err)
+			}
+
 			replayer.RegisterWorkflowWithOptions(workflow.BillWorkflow,
 				sdkworkflow.RegisterOptions{Name: workflow.WorkflowName})
 

@@ -235,6 +235,31 @@ func TestClient_ListRunningBillsReadsVisibility(t *testing.T) {
 	}
 }
 
+func TestClient_ListRunningBillsReadsAMemoWithFieldsItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	temporalClient := NewMockClient(ctrl)
+	bill := newBill(t)
+
+	// A newer build added a field to Bill.
+	memo := &commonpb.Memo{Fields: map[string]*commonpb.Payload{workflow.MemoBill: withUnknownField(t, bill)}}
+	response := &workflowservice.ListWorkflowExecutionsResponse{
+		Executions: []*workflowpb.WorkflowExecutionInfo{{Memo: memo}},
+	}
+	temporalClient.EXPECT().ListWorkflow(gomock.Any(), gomock.Any()).Return(response, nil)
+
+	bills, _, err := workflow.NewClient(temporalClient, taskQueue).ListRunningBills(t.Context(),
+		&feesv1.ListBillsRequest{}, nil, 10)
+	if err != nil {
+		t.Fatalf("ListRunningBills: %v", err)
+	}
+
+	if len(bills) != 1 || !proto.Equal(bills[0], bill) {
+		t.Errorf("ListRunningBills = %v, want the memo's bill", bills)
+	}
+}
+
 func TestClient_ClassifiesTemporalErrors(t *testing.T) {
 	t.Parallel()
 

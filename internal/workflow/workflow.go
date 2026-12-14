@@ -42,7 +42,7 @@ type billRun struct {
 func BillWorkflow(ctx workflow.Context, input *workflowv1.BillWorkflowInput) (*feesv1.Bill, error) {
 	run := &billRun{
 		bill:   proto.CloneOf(input.GetBill()),
-		limits: limitsWithDefaults(input.GetLimits()),
+		limits: LimitsWithDefaults(input.GetLimits()),
 		byKey:  make(map[string]int),
 	}
 
@@ -133,11 +133,18 @@ func (r *billRun) initialise(workflow.Context) (*workflowv1.InitialiseResult, er
 	return &workflowv1.InitialiseResult{Bill: proto.CloneOf(r.bill), Created: created}, nil
 }
 
-// validateAddLineItem decides whether to accept a line item. It runs before the handler and must not change state. A
-// rejection here leaves nothing in the workflow's history, so a new check needs no workflow.GetVersion: replay never
-// runs validators for Updates the history shows as accepted.
+// validateAddLineItem decides whether to accept a line item, without changing state. It never runs on replay, so
+// its own rules can change freely; checkLineItem also runs in the handler, so changing it needs workflow.GetVersion.
 func (r *billRun) validateAddLineItem(ctx workflow.Context, request *feesv1.AddLineItemRequest) error {
-	if _, duplicate, err := r.checkLineItem(request); duplicate || err != nil {
+	if _, duplicate, err := r.duplicateOf(request); duplicate || err != nil {
+		return err
+	}
+
+	if err := checkRequest(request); err != nil {
+		return err
+	}
+
+	if err := r.checkRoom(request); err != nil {
 		return err
 	}
 
@@ -249,9 +256,19 @@ func (r *billRun) duplicateResponse(index int, err error) (*feesv1.AddLineItemRe
 	return r.lineItemResponse(r.lineItems[index]), nil
 }
 
-// checkLineItem checks a line item against the bill and the items already on it. A repeat of an earlier request
-// reports duplicate and that item's index; the same key with a different description or amount is an error.
+// checkLineItem re-checks an accepted line item in the handler, since other adds may land while it converts. It
+// runs on replay.
 func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, duplicate bool, err error) {
+	if index, duplicate, err := r.duplicateOf(request); duplicate || err != nil {
+		return index, duplicate, err
+	}
+
+	return 0, false, r.checkRoom(request)
+}
+
+// duplicateOf looks the line item's idempotency key up among the items already added. A repeat of an earlier request
+// reports duplicate and that item's index; the same key with a different description or amount is an error.
+func (r *billRun) duplicateOf(request *feesv1.AddLineItemRequest) (index int, duplicate bool, err error) {
 	if index, seen := r.byKey[request.GetIdempotencyKey()]; seen {
 		original := r.lineItems[index]
 
@@ -265,15 +282,12 @@ func (r *billRun) checkLineItem(request *feesv1.AddLineItemRequest) (index int, 
 		return index, true, nil
 	}
 
-	return 0, false, r.checkNewLineItem(request)
+	return 0, false, nil
 }
 
-// checkNewLineItem checks a new line item against the bill: its amount's currency, sign and size, and the bill's
-// room for another item. A fee in another currency is checked against the total only once it is converted.
-func (r *billRun) checkNewLineItem(request *feesv1.AddLineItemRequest) error {
-	amount := request.GetAmount()
-
-	minorUnits, err := money.MinorUnits(amount)
+// checkRequest checks the request alone: a positive amount in whole minor units. Only the validator calls it.
+func checkRequest(request *feesv1.AddLineItemRequest) error {
+	minorUnits, err := money.MinorUnits(request.GetAmount())
 	if err != nil {
 		return temporal.NewApplicationErrorWithCause("the amount is invalid", ErrorTypeInvalidLineItem, err)
 	}
@@ -281,6 +295,14 @@ func (r *billRun) checkNewLineItem(request *feesv1.AddLineItemRequest) error {
 	if minorUnits <= 0 {
 		return temporal.NewApplicationError("the amount must be positive", ErrorTypeInvalidLineItem)
 	}
+
+	return nil
+}
+
+// checkRoom checks the bill's limits and that the total won't overflow. A fee in another currency is checked against
+// the total once converted.
+func (r *billRun) checkRoom(request *feesv1.AddLineItemRequest) error {
+	amount := request.GetAmount()
 
 	if r.bill.GetLineItemCount() >= int64(r.limits.GetMaxLineItems()) {
 		return temporal.NewApplicationError(

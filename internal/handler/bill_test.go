@@ -73,7 +73,7 @@ func TestCreateBill_StartsTheWorkflowWithTheDefaultsApplied(t *testing.T) {
 	ht.store.EXPECT().GetBill(gomock.Any(), billID).Return(nil, repository.ErrNotFound)
 	ht.workflows.EXPECT().Initialise(gomock.Any(), protoEq(&workflowv1.BillWorkflowInput{
 		Bill:   created,
-		Limits: &workflowv1.Limits{MaxLineItems: 100},
+		Limits: &workflowv1.Limits{MaxLineItems: 100, MaxLineItemsBytes: workflow.DefaultMaxLineItemsBytes},
 	})).Return(&workflowv1.InitialiseResult{Bill: created, Created: true}, nil)
 
 	response, err := ht.handler.CreateBill(t.Context(), createRequest(nil))

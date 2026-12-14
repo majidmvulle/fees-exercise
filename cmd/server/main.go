@@ -20,8 +20,9 @@ func main() {
 	temporalSettings := config.Get().Temporal
 
 	options, err := workflow.Instrument(client.Options{
-		HostPort:  temporalSettings.HostPort,
-		Namespace: temporalSettings.Namespace,
+		HostPort:      temporalSettings.HostPort,
+		Namespace:     temporalSettings.Namespace,
+		DataConverter: workflow.DataConverter(),
 	})
 	if err != nil {
 		exit("instrumenting the Temporal client failed", err)

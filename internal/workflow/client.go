@@ -10,7 +10,6 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	sdkworkflow "go.temporal.io/sdk/workflow"
@@ -179,7 +178,7 @@ func (c *Client) ListRunningBills(
 		var bill feesv1.Bill
 
 		payload := execution.GetMemo().GetFields()[MemoBill]
-		if err := converter.GetDefaultDataConverter().FromPayload(payload, &bill); err != nil {
+		if err := dataConverter.FromPayload(payload, &bill); err != nil {
 			return nil, nil, fmt.Errorf("decoding the bill of workflow %s: %w", execution.GetExecution().GetWorkflowId(),
 				err)
 		}
