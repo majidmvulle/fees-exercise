@@ -78,8 +78,7 @@ charge_status, set once the bill is CLOSED; the bill stays CLOSED whatever the o
   clients already read the bill to see `charge_status`.
 - **Who closes, and when.** The billing scheduler sends CloseBill once the month has ended and it has sent that
   month's fees. Before the month ends CloseBill is `PERIOD_NOT_ENDED`, so a scheduler bug can't end a month's billing
-  early: a close can't be undone. An early close is a deliberate request with `close_early`, as when an account
-  closes mid-month.
+  early: a close can't be undone.
 - **Backstop timer.** A durable timer at `period_end + grace` closes the bill if no signal arrives, for example when the
   scheduler that should send it has failed. Close is idempotent: the first trigger wins and later ones are no-ops.
 - **Grace is for late fees.** Fees are filed by arrival, not by when they occurred. Between the month's end and the
@@ -417,7 +416,7 @@ bill, not who caused it (section 9).
 | `ListBills` | `GET /v1/customers/{customer_id}/bills`, also `GET /v1/bills` | Filters: status, currency. Running bills first, then finished ones newest period first (section 7). |
 | `AddLineItem` | `POST /v1/bills/{bill_id}/line-items` | Update; converts a fee in another currency. The key may come in an `Idempotency-Key` header. 400 if closed, not started or full (`FAILED_PRECONDITION`) or on currency or precision errors (`INVALID_ARGUMENT`); 503 if no rate can be had. |
 | `ListBillLineItems` | `GET /v1/bills/{bill_id}/line-items` | Paginated, so large bills don't bloat GetBill. |
-| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 once delivered, since closing and charging finish asynchronously. Closing a closed bill succeeds. 400 before the month ends unless `closeEarly` is set (`FAILED_PRECONDITION`). |
+| `CloseBill` | `POST /v1/bills/{bill_id}:close` | Signal; 202 once delivered, since closing and charging finish asynchronously. Closing a closed bill succeeds. 400 before the month ends (`FAILED_PRECONDITION`). |
 
 **REST status codes.** Vanguard transcodes the gRPC contract and answers every success with 200. A middleware on the
 REST routes only rewrites a successful POST: to 201 when the handler set `Location` (CreateBill sets it only when it
@@ -443,7 +442,7 @@ would lose zero totals, zero counts and `UNSPECIFIED` enums, and their shape wou
 | `BILL_EXISTS` | `ALREADY_EXISTS` (409) | CreateBill differs from the bill already there in currency or grace period; metadata `bill_id`, `currency_code` |
 | `BILL_CLOSED` | `FAILED_PRECONDITION` (400) | a line item for a closed bill |
 | `PERIOD_NOT_STARTED` | `FAILED_PRECONDITION` (400) | a line item for a bill whose month has not started |
-| `PERIOD_NOT_ENDED` | `FAILED_PRECONDITION` (400) | CloseBill before the bill's month ends, without `close_early`; metadata `bill_id` |
+| `PERIOD_NOT_ENDED` | `FAILED_PRECONDITION` (400) | CloseBill before the bill's month ends; metadata `bill_id` |
 | `INVALID_LINE_ITEM` | `INVALID_ARGUMENT` (400) | a currency the rate provider doesn't quote, sub-minor precision, total overflow |
 | `IDEMPOTENCY_KEY_REUSED` | `ALREADY_EXISTS` (409) | the key was used for a different line item |
 | `IDEMPOTENCY_KEY_MISMATCH` | `INVALID_ARGUMENT` (400) | the `Idempotency-Key` header and the body's `idempotency_key` differ |

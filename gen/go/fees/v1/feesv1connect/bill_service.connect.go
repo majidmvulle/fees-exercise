@@ -125,7 +125,7 @@ type BillServiceClient interface {
 	// CloseBill asks the bill to close. It returns as soon as the request is delivered; the bill then
 	// freezes its line items and starts charging. Read the outcome with GetBill. Closing an already
 	// closed bill succeeds and changes nothing. Before the bill's month ends it is FAILED_PRECONDITION
-	// (PERIOD_NOT_ENDED) unless close_early is set.
+	// (PERIOD_NOT_ENDED).
 	CloseBill(context.Context, *v1.CloseBillRequest) (*v1.CloseBillResponse, error)
 }
 
@@ -167,7 +167,7 @@ type BillServiceHandler interface {
 	// CloseBill asks the bill to close. It returns as soon as the request is delivered; the bill then
 	// freezes its line items and starts charging. Read the outcome with GetBill. Closing an already
 	// closed bill succeeds and changes nothing. Before the bill's month ends it is FAILED_PRECONDITION
-	// (PERIOD_NOT_ENDED) unless close_early is set.
+	// (PERIOD_NOT_ENDED).
 	CloseBill(context.Context, *v1.CloseBillRequest) (*v1.CloseBillResponse, error)
 }
 

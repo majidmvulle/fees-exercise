@@ -68,7 +68,7 @@ service BillService {
   // CloseBill asks the bill to close. It returns as soon as the request is delivered; the bill then
   // freezes its line items and starts charging. Read the outcome with GetBill. Closing an already
   // closed bill succeeds and changes nothing. Before the bill's month ends it is FAILED_PRECONDITION
-  // (PERIOD_NOT_ENDED) unless close_early is set.
+  // (PERIOD_NOT_ENDED).
   rpc CloseBill(CloseBillRequest) returns (CloseBillResponse) {
     option (google.api.http) = {
       post: "/v1/bills/{bill_id}:close"
@@ -245,8 +245,6 @@ message ListBillLineItemsResponse {
 message CloseBillRequest {
   // bill_id is the bill to close.
   string bill_id = 1 [(buf.validate.field).string.uuid = true];
-  // close_early closes the bill before its month ends, as when the customer's account closes.
-  bool close_early = 2;
 }
 
 // CloseBillResponse is empty: success means the close request was delivered to the bill.

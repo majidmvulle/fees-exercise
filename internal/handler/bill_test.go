@@ -68,7 +68,6 @@ type currentBillCase struct {
 type closeBillCase struct {
 	name       string
 	at         time.Time
-	early      bool
 	expect     func(ht *handlerTest)
 	wantCode   connect.Code
 	wantReason string
@@ -479,7 +478,7 @@ func TestCloseBill(t *testing.T) {
 			ht := newHandlerTestAt(t, tt.at)
 			tt.expect(ht)
 
-			_, err := ht.handler.CloseBill(t.Context(), &feesv1.CloseBillRequest{BillId: billID, CloseEarly: tt.early})
+			_, err := ht.handler.CloseBill(t.Context(), &feesv1.CloseBillRequest{BillId: billID})
 			if tt.wantReason == "" {
 				if err != nil {
 					t.Errorf("CloseBill: %v", err)
@@ -512,13 +511,6 @@ func closeBillCases(t *testing.T) []closeBillCase {
 				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(openBill(t), nil)
 			},
 			wantCode: connect.CodeFailedPrecondition, wantReason: handler.ReasonPeriodNotEnded,
-		},
-		{
-			name: "before the month ends, asked to close early", at: now, early: true,
-			expect: func(ht *handlerTest) {
-				ht.workflows.EXPECT().Describe(gomock.Any(), billID).Return(openBill(t), nil)
-				ht.workflows.EXPECT().Close(gomock.Any(), billID).Return(nil)
-			},
 		},
 		{
 			name: "already closed and stored", at: now,

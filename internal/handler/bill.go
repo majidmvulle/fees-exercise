@@ -281,8 +281,8 @@ func (h *BillHandler) ListBillLineItems(
 	return response, nil
 }
 
-// CloseBill asks the bill's workflow to close the bill, and returns once it has the request. A bill closes before its
-// month ends only when the request says close_early; closing a bill that is already closed succeeds.
+// CloseBill asks the bill's workflow to close the bill, and returns once it has the request. A bill closes only once
+// its month has ended; closing a bill that is already closed succeeds.
 func (h *BillHandler) CloseBill(
 	ctx context.Context, request *feesv1.CloseBillRequest,
 ) (*feesv1.CloseBillResponse, error) {
@@ -291,7 +291,7 @@ func (h *BillHandler) CloseBill(
 
 	bill, err := h.workflows.Describe(ctx, request.GetBillId())
 	if err == nil {
-		if !request.GetCloseEarly() && h.now().Before(bill.GetPeriodEndAt().AsTime()) {
+		if h.now().Before(bill.GetPeriodEndAt().AsTime()) {
 			return nil, periodNotEnded(request.GetBillId())
 		}
 

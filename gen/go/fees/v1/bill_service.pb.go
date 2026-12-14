@@ -719,9 +719,7 @@ func (x *ListBillLineItemsResponse) GetNextPageToken() string {
 type CloseBillRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// bill_id is the bill to close.
-	BillId string `protobuf:"bytes,1,opt,name=bill_id,json=billId,proto3" json:"bill_id,omitempty"`
-	// close_early closes the bill before its month ends, as when the customer's account closes.
-	CloseEarly    bool `protobuf:"varint,2,opt,name=close_early,json=closeEarly,proto3" json:"close_early,omitempty"`
+	BillId        string `protobuf:"bytes,1,opt,name=bill_id,json=billId,proto3" json:"bill_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -761,13 +759,6 @@ func (x *CloseBillRequest) GetBillId() string {
 		return x.BillId
 	}
 	return ""
-}
-
-func (x *CloseBillRequest) GetCloseEarly() bool {
-	if x != nil {
-		return x.CloseEarly
-	}
-	return false
 }
 
 // CloseBillResponse is empty: success means the close request was delivered to the bill.
@@ -862,11 +853,9 @@ const file_fees_v1_bill_service_proto_rawDesc = "" +
 	"\x19ListBillLineItemsResponse\x120\n" +
 	"\n" +
 	"line_items\x18\x01 \x03(\v2\x11.fees.v1.LineItemR\tlineItems\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"V\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"5\n" +
 	"\x10CloseBillRequest\x12!\n" +
-	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\x12\x1f\n" +
-	"\vclose_early\x18\x02 \x01(\bR\n" +
-	"closeEarly\"\x13\n" +
+	"\abill_id\x18\x01 \x01(\tB\b\xbaH\x05r\x03\xb0\x01\x01R\x06billId\"\x13\n" +
 	"\x11CloseBillResponse2\xc4\x06\n" +
 	"\vBillService\x12s\n" +
 	"\n" +
