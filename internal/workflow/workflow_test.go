@@ -521,6 +521,86 @@ func TestBillWorkflow_ACloseSignalIsNeverLost(t *testing.T) {
 	}
 }
 
+func TestBillWorkflow_ACloseDuringAnInFlightAddWaitsForIt(t *testing.T) {
+	t.Parallel()
+
+	// The add was accepted before the close, so it is billed; an add sent after the close is refused.
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+	bt.convertSlowly(10 * time.Minute)
+
+	inFlight := bt.addAt(time.Minute, "fee-1", "Georgian wire fee", gelAmount(10))
+	bt.signalCloseAt(5 * time.Minute)
+	late := bt.addAt(7*time.Minute, "fee-2", "Wire fee", usdAmount(t, 1500))
+
+	bill := bt.run()
+
+	assertCompleted(t, inFlight)
+	assertRejected(t, late, workflow.ErrorTypeBillClosed)
+	assertBillClosed(t, bill, feesv1.CloseReason_CLOSE_REASON_REQUESTED, feesv1.ChargeStatus_CHARGE_STATUS_SUCCEEDED)
+	assertTotal(t, bill.GetTotal(), 385)
+
+	if want := startTime.Add(11 * time.Minute); !bill.GetClosedAt().AsTime().Equal(want) {
+		t.Errorf("closed_at = %s, want %s, when the in-flight add finished", bill.GetClosedAt().AsTime(), want)
+	}
+
+	if stored := bt.storedInput().GetLineItems(); len(stored) != 1 || stored[0].GetIdempotencyKey() != "fee-1" {
+		t.Errorf("stored line items = %v, want only fee-1", stored)
+	}
+}
+
+func TestBillWorkflow_OverlappingAddsWithTheSameKeyAddOneLineItem(t *testing.T) {
+	t.Parallel()
+
+	first, second := runOverlappingAddsWithOneKey(t, gelAmount(10))
+
+	assertCompleted(t, second)
+
+	if a, b := resultOf[*feesv1.AddLineItemResponse](t, first).GetLineItem(),
+		resultOf[*feesv1.AddLineItemResponse](t, second).GetLineItem(); !proto.Equal(a, b) {
+		t.Errorf("second add returned %v, want the first's %v", b, a)
+	}
+}
+
+func TestBillWorkflow_OverlappingAddsReusingAKeyForADifferentAmount(t *testing.T) {
+	t.Parallel()
+
+	_, second := runOverlappingAddsWithOneKey(t, gelAmount(20))
+
+	if !second.done || !hasErrorType(second.err, workflow.ErrorTypeIdempotencyKeyReused) {
+		t.Errorf("second add = %+v, want it to fail with %s", second, workflow.ErrorTypeIdempotencyKeyReused)
+	}
+}
+
+func TestBillWorkflow_OverlappingAddsAtTheLineItemLimit(t *testing.T) {
+	t.Parallel()
+
+	// Both pass the validator on an empty bill; only the first to finish converting fits.
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+	bt.input.Limits = &workflowv1.Limits{MaxLineItems: 1}
+	bt.convertSlowly(10 * time.Minute)
+
+	first := bt.addAt(time.Minute, "fee-1", "Georgian wire fee", gelAmount(10))
+	second := bt.addAt(2*time.Minute, "fee-2", "Georgian wire fee", gelAmount(10))
+	bt.signalCloseAt(time.Hour)
+
+	bill := bt.run()
+
+	assertCompleted(t, first)
+
+	if !second.done || !hasErrorType(second.err, workflow.ErrorTypeTooManyLineItems) {
+		t.Errorf("second add = %+v, want it to fail with %s", second, workflow.ErrorTypeTooManyLineItems)
+	}
+
+	if bill.GetLineItemCount() != 1 {
+		t.Errorf("line_item_count = %d, want 1", bill.GetLineItemCount())
+	}
+
+	assertTotal(t, bill.GetTotal(), 385)
+	assertNotStored(t, bt.storedInput(), "fee-2")
+}
+
 func TestBillWorkflow_QueryReturnsTheBill(t *testing.T) {
 	t.Parallel()
 
@@ -670,6 +750,38 @@ func (bt *billTest) addAt(delay time.Duration, key, description string, amount *
 	return bt.updateAt(delay, workflow.UpdateAddLineItem, key+"@"+delay.String(), request)
 }
 
+// runOverlappingAddsWithOneKey sends GEL 10 and then secondAmount under one key while the first is converting, and
+// checks that only the first was billed. Both pass the validator, as neither is on the bill yet, so both convert.
+func runOverlappingAddsWithOneKey(t *testing.T, secondAmount *moneypb.Money) (first, second *updateOutcome) {
+	t.Helper()
+
+	bt := newBillTest(t)
+	bt.allowStorageAndCharge()
+	bt.convertSlowly(10 * time.Minute)
+
+	first = bt.addAt(time.Minute, "fee-1", "Georgian wire fee", gelAmount(10))
+	second = bt.addAt(2*time.Minute, "fee-1", "Georgian wire fee", secondAmount)
+	bt.signalCloseAt(time.Hour)
+
+	bill := bt.run()
+
+	assertCompleted(t, first)
+	assertTotal(t, bill.GetTotal(), 385)
+	bt.env.AssertNumberOfCalls(t, "ConvertAmount", 2)
+
+	if stored := bt.storedInput().GetLineItems(); len(stored) != 1 {
+		t.Errorf("stored %d line items, want 1", len(stored))
+	}
+
+	return first, second
+}
+
+// convertSlowly makes every conversion return GEL 10's value in USD after delay, so adds sent meanwhile overlap it.
+func (bt *billTest) convertSlowly(delay time.Duration) {
+	converted := &workflowv1.ConvertAmountResult{Amount: usdAmount(bt.t, 385), ExchangeRate: rateGELToUSD}
+	bt.env.OnActivity(bt.activities.ConvertAmount, mock.Anything, mock.Anything).After(delay).Return(converted, nil)
+}
+
 // signalCloseAt sends the Close signal after delay.
 func (bt *billTest) signalCloseAt(delay time.Duration) {
 	bt.env.RegisterDelayedCallback(func() { bt.env.SignalWorkflow(workflow.SignalClose, nil) }, delay)
@@ -748,6 +860,10 @@ func usdAmount(t *testing.T, minorUnits int64) *moneypb.Money {
 	}
 
 	return amount
+}
+
+func gelAmount(units int64) *moneypb.Money {
+	return &moneypb.Money{CurrencyCode: gel, Units: units}
 }
 
 // resultOf returns an Update's result as T, failing the test if it holds something else.

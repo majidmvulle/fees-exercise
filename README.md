@@ -167,7 +167,7 @@ curl -s -X POST "http://api.localhost:4000/v1/bills/${BILL}/line-items" -d '{
 | Customer ID | Charge |
 | --- | --- |
 | starts with `decline_` | declined: `CHARGE_STATUS_FAILED` at once |
-| starts with `flaky_` | fails transiently on the bill's first two attempts, then succeeds: `CHARGE_STATUS_PENDING` while it retries, then `CHARGE_STATUS_SUCCEEDED` |
+| starts with `flaky_` | fails transiently on every attempt: the charge keeps retrying and stays `CHARGE_STATUS_PENDING` |
 | anything else | `CHARGE_STATUS_SUCCEEDED` |
 
 Watch a bill's workflow, its Update, Signal and activity retries, in the Temporal UI at <http://localhost:8233>; the
@@ -200,8 +200,8 @@ Docker. Temporal is not needed: workflow tests use Temporal's test environment, 
 | `internal/money` | conversion to and from minor units per currency, precision and sign rules, overflow-checked sums; currency conversion with half-even rounding, including ties and OMR's three decimals |
 | `internal/client/openerapi` | the ExchangeRate-API client against a fake endpoint: exact decimal rates (exponents written out), unsupported currencies, endpoint and server errors, an unreachable endpoint |
 | `internal/exchange` | the rate provider over a mocked client: caching until the endpoint's next update, vendor errors mapped to "unsupported pair" or "unavailable"; choosing the provider from config |
-| `internal/workflow` | the bill workflow: closing on the signal or the timer, fees before the month and after the close rejected, conversion of fees in another currency, repeated and reused idempotency keys (a retry needs no new rate), a failed conversion leaving no trace, a Close signal never lost, the paged line item Query, storing the finished bill until it succeeds, each store attempt traced, declines and charges retried until the provider answers; replaying recorded histories, so an unversioned change fails; the client's use of Temporal (Update-with-Start, Queries, visibility listing and its memo) |
-| `internal/repository` | the SQL against real Postgres: storing a finished bill all or nothing, idempotently, and refusing an unfinished one; pagination and page tokens; the schema's state rules refusing inconsistent bills, a final charge outcome never overwritten, and the append-only event log |
+| `internal/workflow` | the bill workflow: closing on the signal or the timer, fees before the month and after the close rejected, conversion of fees in another currency, repeated and reused idempotency keys (a retry needs no new rate), a failed conversion leaving no trace, a Close signal never lost, a close during an in-flight add, overlapping adds with the same key or at the line item limit, the paged line item Query, storing the finished bill until it succeeds, each store attempt traced, declines and charges retried until the provider answers; replaying recorded histories (closes by signal and timer, a decline, converted fees and failed conversions, a close mid-conversion, a store retried), so an unversioned change fails; the client's use of Temporal (Update-with-Start, Queries, visibility listing and its memo) |
+| `internal/repository` | the SQL against real Postgres: storing a finished bill all or nothing, idempotently, and refusing an unfinished one; pagination and page tokens, including bills that share a period start; the schema's state rules refusing inconsistent bills, a final charge outcome never overwritten, and the append-only event log |
 | `internal/handler` | the API with mocked workflow and storage: billing months, idempotent and conflicting creates, reads from the workflow or Postgres and the hand-over between them, the current bill, listing running then stored bills, every error mapping |
 | `internal/server` | the transports: every REST route and its status code (201 with `Location`, 202 with `Location`), the `Idempotency-Key` header, the Connect protocol, request validation, error codes to HTTP statuses, REST error bodies without empty fields |
 | `internal/payment` | the fake provider's rules; choosing the provider from config |
@@ -355,8 +355,7 @@ returns the bill rather than opening it again.
 - **A charge is retried until the provider answers.** Only a decline marks the bill FAILED; a timeout or outage
   leaves the outcome unknown, so the charge keeps retrying, backing off to once a minute, and the bill shows its
   charge as PENDING meanwhile. The bill ID is the provider's idempotency key, so a retry never charges twice. A
-  provider that never answers keeps the bill's workflow open; each attempt is traced, and from about a minute in each
-  failure is logged as a warning. Zero-total bills are still charged.
+  provider that never answers keeps the bill's workflow open. Zero-total bills are still charged.
 - **REST status codes are set by a small middleware.** Vanguard maps the gRPC contract and answers every success with
   200; the middleware turns a create that created something into 201 with `Location` and a close into 202 with
   `Location`. gRPC and Connect clients see their protocols' own success codes.

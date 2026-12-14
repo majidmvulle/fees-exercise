@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -295,6 +296,31 @@ func TestStore_ListBillsFiltersAndPages(t *testing.T) {
 
 	if got := listAllBills(ctx, t, store, request); !cmp.Equal(wantUSD, got) {
 		t.Errorf("listed from the start of the stored bills = %v, want %v", got, wantUSD)
+	}
+}
+
+func TestStore_ListBillsPagesThroughBillsOfTheSamePeriod(t *testing.T) {
+	t.Parallel()
+
+	ctx, store := begin(t)
+
+	// Every customer's bill for a month starts at the same instant, so pages split on the ID tie-break.
+	const bills = 5
+
+	want := make([]string, 0, bills)
+
+	for i := range bills {
+		bill := finishedBill(t, fmt.Sprintf("cust_%d", i), december, usd, 0, 0)
+		mustStore(ctx, t, store, bill)
+		want = append(want, bill.GetId())
+	}
+
+	slices.Sort(want)
+	slices.Reverse(want)
+
+	got := listAllBills(ctx, t, store, &feesv1.ListBillsRequest{PageSize: 2})
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("listed bills (-want +got):\n%s", diff)
 	}
 }
 
