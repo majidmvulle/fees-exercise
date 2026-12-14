@@ -163,7 +163,7 @@ curl -s -X POST "http://api.localhost:4000/v1/bills/${BILL}/line-items" -d '{
 | Customer ID | Charge |
 | --- | --- |
 | starts with `decline_` | declined: `CHARGE_STATUS_FAILED` at once |
-| starts with `flaky_` | fails transiently on the bill's first two attempts, then succeeds: `CHARGE_STATUS_PENDING` while it retries, then `CHARGE_STATUS_SUCCEEDED` |
+| starts with `flaky_` | fails transiently on every attempt: the charge keeps retrying and stays `CHARGE_STATUS_PENDING` |
 | anything else | `CHARGE_STATUS_SUCCEEDED` |
 
 Watch a bill's workflow, its Update, Signal and activity retries, in the Temporal UI at <http://localhost:8233>; the
@@ -351,8 +351,7 @@ returns the bill rather than opening it again.
 - **A charge is retried until the provider answers.** Only a decline marks the bill FAILED; a timeout or outage
   leaves the outcome unknown, so the charge keeps retrying, backing off to once a minute, and the bill shows its
   charge as PENDING meanwhile. The bill ID is the provider's idempotency key, so a retry never charges twice. A
-  provider that never answers keeps the bill's workflow open; each attempt is traced, and from about a minute in each
-  failure is logged as a warning. Zero-total bills are still charged.
+  provider that never answers keeps the bill's workflow open. Zero-total bills are still charged.
 - **REST status codes are set by a small middleware.** Vanguard maps the gRPC contract and answers every success with
   200; the middleware turns a create that created something into 201 with `Location` and a close into 202. gRPC and
   Connect clients see their protocols' own success codes.
