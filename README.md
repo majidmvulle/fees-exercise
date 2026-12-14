@@ -70,19 +70,21 @@ plus `nanos` (billionths).
 **Open a bill** for a month, in the currency the customer is charged in. Months are calendar months in UTC. The bill
 ID is derived from the customer and the month, so a customer has one bill per month: repeating the call returns the
 same bill, and asking for the same month in another currency is `ALREADY_EXISTS`. The first call answers
-`201 Created` with a `Location` header; a repeat answers `200 OK`.
+`201 Created` with a `Location` header; a repeat answers `200 OK`. The examples bill the current month, which takes
+fees at once:
 
 ```bash
-curl -si -X POST http://api.localhost:4000/v1/customers/cust_42/bills -d '{
-  "currencyCode": "USD",
-  "billingMonth": "2026-12"
-}'
+MONTH=$(date -u +%Y-%m)
+curl -si -X POST http://api.localhost:4000/v1/customers/cust_42/bills -d "{
+  \"currencyCode\": \"USD\",
+  \"billingMonth\": \"${MONTH}\"
+}"
 ```
 
 Save the ID for the next steps:
 
 ```bash
-BILL=$(curl -s -X POST http://api.localhost:4000/v1/customers/cust_42/bills -d '{"currencyCode": "USD", "billingMonth": "2026-12"}' | jq -r .bill.id)
+BILL=$(curl -s -X POST http://api.localhost:4000/v1/customers/cust_42/bills -d "{\"currencyCode\": \"USD\", \"billingMonth\": \"${MONTH}\"}" | jq -r .bill.id)
 ```
 
 A month that has not started yet can be opened, but takes no fees until it starts (`PERIOD_NOT_STARTED`). A month
